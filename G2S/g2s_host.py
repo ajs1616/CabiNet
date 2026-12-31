@@ -11108,12 +11108,22 @@ class G2SHost:
                         amount = (int(r.get("pendingCashableAmt") or 0)
                                   + int(r.get("pendingPromoAmt") or 0)
                                   + int(r.get("pendingNonCashAmt") or 0))
-                pending.append({
+                row = {
                     "amount": (f"{money_symbol()}{amount / 100000:,.2f}"
                                if amount else "Handpay"),
                     "type": self.SAS_HANDPAY_KIND.get(hp.get("kind"),
                                                       "Handpay"),
-                    "when": hp.get("since")})
+                    "when": hp.get("since")}
+                # The machine's own record says it will not put this one
+                # on the credit meter (Reset ID 00: a cash-out it could
+                # not pay with no printer, or a win too large for the
+                # meter). The reset is then a standard one and the
+                # amount is booked as paid, the same as a G2S handpay the
+                # machine offers no credits for. Only a record that was
+                # read says so: an older satellite sends none.
+                if "amount" in hp and hp.get("resetId") == 0:
+                    row["toCredits"] = False
+                pending.append(row)
             return {"ok": True, "view": "handpay", "egmId": egm_id,
                     "via": "sas", "pending": pending,
                     "canClear": bool(pending) and live}
@@ -11229,9 +11239,10 @@ class G2SHost:
         return {"pending": True, "amount": row.get("amount") or "Handpay",
                 "type": str(row.get("type") or ""),
                 "canClear": bool(view.get("canClear")), "more": more,
-                # False = too big for the credit meter: the reset pays it
-                # by hand, to the wallet of whoever is carded in (the
-                # House when nobody is). SAS resets go to the meter.
+                # False = the machine will not put it on the credit
+                # meter (too big for it, or a cash-out it could not pay):
+                # the reset pays it by hand, to the wallet of whoever is
+                # carded in (the House when nobody is). G2S and SAS alike.
                 "toCredits": row.get("toCredits") is not False}
 
     def _glass_service_block(self, egm_id, assoc, card):

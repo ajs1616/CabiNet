@@ -1715,10 +1715,31 @@ def admin_menu_service():
                              "type": "Game win", "canClear": True, "more": 0,
                              "toCredits": True}
           and blk.get("machine") == "$47,500.00", blk)
+    # a cash-out a machine with no printer could not pay, as a Bluebird 1
+    # reported it on 2026-12-31: cancelled credits, Reset ID 00
+    eng4.sas_machines["smib-bb2/1"]["pendingHandpay"] = {
+        "amountMc": 20000000, "amount": 20000, "kind": "cancelledCredits",
+        "resetId": 0, "since": "2026-12-31T03:07:38"}
+    hp = eng4.glass_state("M1")["service"]["handpay"]
+    check("a SAS handpay the machine will not put on the credit meter "
+          "says so (the reset pays it to a wallet instead)",
+          hp == {"pending": True, "amount": "$200.00",
+                 "type": "Cancelled credits", "canClear": True, "more": 0,
+                 "toCredits": False}, hp)
+    eng4.sas_machines["smib-bb2/1"]["pendingHandpay"] = {
+        "amountMc": 125000000, "amount": 125000, "kind": "win",
+        "resetId": 1, "since": "2026-11-18T03:00:00Z"}
+    check("one it will put there still reads as a reset to credits",
+          eng4.glass_state("M1")["service"]["handpay"].get("toCredits")
+          is True)
     eng4.sas_machines["smib-bb2/1"]["pendingHandpay"] = {"kind": "win"}
     check("a handpay with no amount known reads as the word Handpay",
           eng4.glass_state("M1")["service"]["handpay"].get("amount")
           == "Handpay")
+    check("and with no record read, nothing claims it cannot go to "
+          "credits",
+          eng4.glass_state("M1")["service"]["handpay"].get("toCredits")
+          is True)
     st, r = act(eng4, tok5, "clearHandpay")
     q = list(eng4.sas_commands.get("smib-bb2") or [])
     check("clearHandpay from the service screen goes over SAS on that "

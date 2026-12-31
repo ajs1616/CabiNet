@@ -1075,6 +1075,7 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
   var coHasWallet = false;           // a wallet exists at all (gates the toggle)
   var coCashToWat = false;           // current WAT-cash-out arm state
   var hpCanClear = false;            // handpay CLEAR button gate (from the view)
+  var hpToWallet = false;            // the one CLEAR resets cannot go to credits
 
   function $(id) { return document.getElementById(id); }
   function setText(id, s) {
@@ -2220,6 +2221,7 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
   function renderHandpay(status, d) {
     var el = $('hp-list');
     hpCanClear = false;
+    hpToWallet = false;
     $('hp-clear').style.display = 'none';
     if (status !== 200 || !d) { el.innerHTML = emptyRow(dataErr(status)); return; }
     var arr = d.pending || [], html = '', i, p;
@@ -2232,6 +2234,9 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
       el.innerHTML = html;
     }
     hpCanClear = (d.canClear === true);
+    // CLEAR resets the newest record (the last listed); a machine with a
+    // SAS side lists one
+    hpToWallet = arr.length > 0 && arr[arr.length - 1].toCredits === false;
     $('hp-clear').style.display = hpCanClear ? 'block' : 'none';
   }
 
@@ -2426,8 +2431,9 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
   // HANDPAY CLEAR: admin, money -> confirm (server re-checks admin + egmId)
   $('hp-clear').onclick = function () {
     if (!hpCanClear) { return; }
-    askConfirm('CLEAR HANDPAY?',
-      'Resets the pending handpay to credits on this machine.',
+    askConfirm('CLEAR HANDPAY?', hpToWallet
+      ? 'It cannot go on the credit meter: it goes to the wallet.'
+      : 'Resets the pending handpay to credits on this machine.',
       { action: 'clearHandpay' }, 'handpay');
   };
   // SERVICE (a tap-over): everything here is for the friend who is carded
@@ -2442,6 +2448,14 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
       return;
     }
     var amt = hpAmount(hp);
+    if (hp.toCredits === false) {
+      // the machine will not put it on its credit meter: paid by hand
+      askConfirm('PAY HANDPAY TO WALLET?',
+        (amt ? amt + ' handpay. ' : '') +
+        'It cannot go on the credit meter: it goes to the wallet.',
+        { action: 'clearHandpay' }, 'service');
+      return;
+    }
     askConfirm('CLEAR HANDPAY?', amt
       ? (amt + ' handpay. Resets it to credits on this machine.')
       : 'Resets the pending handpay to credits on this machine.',
