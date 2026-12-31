@@ -20,7 +20,7 @@
   confirm texts on the SMIB and glass screens say the same.
 - **WMS Bluebird 1 on SAS.** A five-reel Bluebird 1 ran on a Pi 4
   satellite: polls, meters, credits sent from the hub, hard cash-out to
-  host and the reset above. See COMPATIBILITY.md for what was and was
+  host, the reset above and a printed ticket recorded on the hub. See COMPATIBILITY.md for what was and was
   not tried.
 - Update the hub and every satellite together (Settings ▸ Updates does
   both).
