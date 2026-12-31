@@ -21,6 +21,7 @@ from core.sas_handpay_reset import (
     CMD_SET_HANDPAY_RESET_METHOD, CMD_REMOTE_HANDPAY_RESET,
     RESET_METHOD_CREDIT_METER, RESET_METHOD_STANDARD,
     METHOD_ACK_ENABLED, METHOD_ACK_UNABLE, METHOD_ACK_NO_HANDPAY,
+    RESET_CODE_NO_HANDPAY,
     RESET_CODE_OK, RESET_CODE_UNABLE, HANDPAY_RESET_EXCEPTION,
     HandpayResetOutcome, build_reset_method_poll, build_handpay_reset_poll,
     reset_handpay_to_credits,
@@ -50,9 +51,14 @@ class HandpayMachine:
     so the confirm loop is tested against real drain rules."""
 
     def __init__(self, address=1, in_handpay=True, allow_method=True,
-                 allow_reset=True, answer_step1=True, announce_reset=True):
+                 allow_reset=True, answer_step1=True, announce_reset=True,
+                 a8_knows_this_handpay=True):
         self.address = address
         self.in_handpay = in_handpay
+        # False: a Bluebird 1 locked up on a cash-out it could not pay
+        # answers A8 "not in a handpay condition" (2026-12-31)
+        self.a8_knows_this_handpay = a8_knows_this_handpay
+        self.paid = None            # "credit" or "hand", once reset
         self.allow_method = allow_method
         self.allow_reset = allow_reset
         self.answer_step1 = answer_step1
@@ -90,18 +96,22 @@ class HandpayMachine:
         if cmd == CMD_SET_HANDPAY_RESET_METHOD:
             if not self.answer_step1:
                 return b""
-            if not self.in_handpay:
+            if not self.in_handpay or not self.a8_knows_this_handpay:
                 return _resp(self.address, cmd, METHOD_ACK_NO_HANDPAY)
             if not self.allow_method:
                 return _resp(self.address, cmd, METHOD_ACK_UNABLE)
             self.method = frame[2]
             return _resp(self.address, cmd, METHOD_ACK_ENABLED)
         if cmd == CMD_REMOTE_HANDPAY_RESET:
-            # THE dependency under test: reset pays to credits ONLY if the
-            # credit-meter method was selected first.
-            if (not self.in_handpay or not self.allow_reset
-                    or self.method != RESET_METHOD_CREDIT_METER):
+            # Table 7.9b. THE dependency under test: the reset pays to
+            # credits ONLY if the credit-meter method was selected first;
+            # otherwise it is the standard reset, paid by hand.
+            if not self.in_handpay:
+                return _resp(self.address, cmd, RESET_CODE_NO_HANDPAY)
+            if not self.allow_reset:
                 return _resp(self.address, cmd, RESET_CODE_UNABLE)
+            self.paid = ("credit" if self.method == RESET_METHOD_CREDIT_METER
+                         else "hand")
             self.in_handpay = False
             self.method = RESET_METHOD_STANDARD
             if self.announce_reset:
@@ -166,23 +176,55 @@ class TestTwoStepSequence:
         assert _long_polls(port, CMD_REMOTE_HANDPAY_RESET) == []
         assert machine.in_handpay is True      # lockup untouched
 
-    def test_reset_never_sent_after_method_refusal(self):
+    def test_a_win_that_cannot_go_on_the_meter_is_paid_by_hand(self):
+        """The machine is in a handpay and answers A8 01, "unable to
+        enable reset method": the credit meter is not on offer for this
+        one. The reset is then the standard one (§7.9) and the result
+        says it did NOT go to the credit meter, so the hub books it."""
         machine = HandpayMachine(allow_method=False)
         port = MockSASSerialPort(machine)
         result = reset_handpay_to_credits(port, 1, sleep=NO_SLEEP)
 
-        assert result.outcome is HandpayResetOutcome.METHOD_REFUSED
-        assert result.step1_acked is False and result.step2_sent is False
-        assert _long_polls(port, CMD_REMOTE_HANDPAY_RESET) == []
+        assert result.outcome is HandpayResetOutcome.RESET_OK
+        assert result.step1_acked is False and result.step2_sent is True
+        assert result.to_credit_meter is False
+        assert machine.paid == "hand" and machine.in_handpay is False
+        assert "standard reset" in result.detail
+
+    def test_a_cash_out_the_machine_could_not_pay(self):
+        """A Bluebird 1 with no printer, 2026-12-31: locked up on
+        cancelled credits (Table 7.8 level 80, Reset ID 00) it answers
+        A8 with code 02 — and until now that ended the sequence as "no
+        handpay" with the machine still locked. 94 by itself resets it."""
+        machine = HandpayMachine(a8_knows_this_handpay=False)
+        port = MockSASSerialPort(machine)
+        result = reset_handpay_to_credits(port, 1, sleep=NO_SLEEP)
+
+        assert result.outcome is HandpayResetOutcome.RESET_OK
+        assert result.ok and result.confirmed_by_exception
+        assert result.step1_acked is False and result.step2_sent is True
+        assert result.to_credit_meter is False
+        assert machine.paid == "hand" and machine.in_handpay is False
+        assert len(_long_polls(port, CMD_REMOTE_HANDPAY_RESET)) == 1
+
+    def test_to_the_credit_meter_only_after_the_method_ack(self):
+        machine = HandpayMachine()
+        port = MockSASSerialPort(machine)
+        result = reset_handpay_to_credits(port, 1, sleep=NO_SLEEP)
+        assert result.ok and result.to_credit_meter is True
+        assert machine.paid == "credit"
 
     def test_no_handpay_condition(self):
+        """Not locked up: A8 says 02, and the reset itself (94) is what
+        the machine's "no handpay" is taken from (Table 7.9b code 02)."""
         machine = HandpayMachine(in_handpay=False)
         port = MockSASSerialPort(machine)
         result = reset_handpay_to_credits(port, 1, sleep=NO_SLEEP)
 
         assert result.outcome is HandpayResetOutcome.NO_HANDPAY
-        assert result.step2_sent is False
-        assert _long_polls(port, CMD_REMOTE_HANDPAY_RESET) == []
+        assert result.step2_sent is True
+        assert result.step2_code == RESET_CODE_NO_HANDPAY
+        assert result.to_credit_meter is False
 
     def test_step2_refusal_surfaces_typed(self):
         machine = HandpayMachine(allow_reset=False)

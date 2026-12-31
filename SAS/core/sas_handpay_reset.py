@@ -10,8 +10,14 @@ handpay queue and exceptions 51 and 52).
   issues the reset. §7.9 says the same: "If the W2-G Reset To Credit Meter
   function has been enabled using long poll A8, long poll 94 will reset the
   handpay to the credit meter", and §14.2 that A8 "affects only the pending
-  handpay". This module structurally enforces the order: step 2 is
-  unreachable unless step 1 was answered with code 00.
+  handpay". This module structurally enforces the order: the credit
+  meter is unreachable unless step 1 was answered with code 00.
+
+* WHEN THE CREDIT METER IS NOT ON OFFER (2026-12-31, a Bluebird 1 with no
+  printer, locked up on a cash-out it could not pay). Step 1 is answered
+  01 or 02 and the reset is then the standard one of §7.9: 94 by itself.
+  The handpay is paid by hand with the hub as the attendant, and the
+  result says so (`to_credit_meter` False) so that the amount is booked.
 
 * THE FRAMES (both type S, CRC-bearing even without data):
 
@@ -121,6 +127,10 @@ class HandpayResetResult:
     step2_code: Optional[int]         # 0x94 response code byte, if one came
     confirmed_by_exception: bool      # exception 52 seen in the watch after
     detail: str
+    # True when the reset put the handpay on the credit meter (A8 enabled
+    # the credit-meter method, then 94). False when 94 was a standard
+    # reset: the handpay was paid by hand, with the hub as the attendant.
+    to_credit_meter: bool = False
 
     @property
     def ok(self) -> bool:
@@ -212,16 +222,20 @@ def reset_handpay_to_credits(transport, address: int,
                              ) -> HandpayResetResult:
     """Run the two-step reset-to-credits sequence against one machine.
 
-      1. enable the reset method (0xA8, method byte) — REQUIRE code 00;
-      2. only then issue the remote handpay reset (0x94). Code 00, "handpay
-         was reset", is success;
+      1. enable the reset method (0xA8, method byte). Code 00 opens the
+         credit meter; a framed 01 or 02 means the credit meter is not on
+         offer for this handpay and the reset will be a standard one;
+      2. issue the remote handpay reset (0x94). Code 00, "handpay was
+         reset", is success; `to_credit_meter` says where it went;
       3. watch the general poll for exception 52 "handpay was reset" and
          say whether it came. It does not decide the result: §7.8.1 holds
          52 back until the handpay's 1B record has been read.
 
-    THE ORDER IS THE FEATURE (AJ bench fact): step 2 is never sent unless
-    step 1 was acked — silence, a NACK, a busy, or a corrupt frame on step 1
-    all end the sequence with a typed result and NO reset on the wire.
+    THE ORDER IS THE FEATURE (AJ bench fact): a handpay goes to the credit
+    meter only when step 1 was acked. Step 2 is never sent unless step 1
+    got a framed answer — silence, a NACK, a busy, or a corrupt frame on
+    step 1 all end the sequence with a typed result and NO reset on the
+    wire.
 
     Pacing: `sleep(pace)` (default SAS_POLL_FLOOR, the 200 ms per-machine
     floor) runs between consecutive polls. Inject a no-op sleep only in mock
@@ -243,53 +257,77 @@ def reset_handpay_to_credits(transport, address: int,
     resp = transport.transact(build_reset_method_poll(address, method))
     kind, code, detail = _classify(resp, address,
                                    CMD_SET_HANDPAY_RESET_METHOD, proto)
-    if kind == "no_handpay":
-        return HandpayResetResult(HandpayResetOutcome.NO_HANDPAY,
-                                  False, False, None, False,
-                                  f"step 1: {detail}")
-    if kind == "refused":
+    # THE CREDIT METER IS NOT ALWAYS OPEN (a WMS Bluebird 1, 2026-12-31).
+    # A8 is the JACKPOT reset-method poll of section 14: it offers the
+    # credit meter for a win that is eligible for it. A cash-out the
+    # machine could not pay (no printer: "cancelled credits", level 80,
+    # Reset ID 00 "only standard handpay reset is available", Table 7.8)
+    # is not such a win, and the Bluebird 1 answers A8 with code 02 while
+    # it stands in exactly that lockup. Until now that answer ended the
+    # sequence as "no handpay" and the hub could not reset the machine at
+    # all. Section 7.9 is the general remote reset: 94 by itself resets a
+    # handpay the standard way, and ITS code 02 is the machine's word that
+    # there is none. So a framed A8 answer of 01 (cannot enable the
+    # method) or 02 leads to a standard reset: the handpay is paid by
+    # hand, with the hub as the attendant.
+    #
+    # The order is still the feature. A win goes to the credit meter only
+    # when A8 was answered 00; and nothing but a framed, CRC-checked A8
+    # answer leads to 94 at all — silence, a NACK, a busy or a damaged
+    # frame end the sequence with no reset on the wire, as before.
+    credit = kind == "ack" and method == RESET_METHOD_CREDIT_METER
+    standard = kind == "no_handpay" or (
+        kind == "refused" and code == METHOD_ACK_UNABLE)
+    step1 = detail
+    if kind == "refused" and not standard:
         return HandpayResetResult(HandpayResetOutcome.METHOD_REFUSED,
                                   False, False, None, False,
                                   f"step 1: {detail}")
-    if kind != "ack":
+    if kind != "ack" and not standard:
         return HandpayResetResult(HandpayResetOutcome.TIMEOUT,
                                   False, False, None, False,
                                   f"step 1: {detail}; reset NOT sent")
+    acked = kind == "ack"
+    note = "" if acked else f" (step 1: {step1}; standard reset)"
 
-    # -- step 2: the reset — reachable ONLY through the acked branch --------
+    # -- step 2: the reset. To the credit meter ONLY through the acked ------
+    # -- branch; otherwise the standard reset of section 7.9. ---------------
     sleep(pace)
     resp = transport.transact(build_handpay_reset_poll(address))
     kind, code, detail = _classify(resp, address,
                                    CMD_REMOTE_HANDPAY_RESET, proto)
     if kind == "no_handpay":
-        # keyed off at the machine between the two polls (Table 7.9b)
+        # the machine's own word (Table 7.9b): nothing is pending, or it
+        # was keyed off at the machine between the two polls
         return HandpayResetResult(HandpayResetOutcome.NO_HANDPAY,
-                                  True, True, code, False,
-                                  f"step 2: {detail}")
+                                  acked, True, code, False,
+                                  f"step 2: {detail}{note}")
     if kind == "refused":
         return HandpayResetResult(HandpayResetOutcome.METHOD_REFUSED,
-                                  True, True, code, False,
-                                  f"step 2: {detail}")
+                                  acked, True, code, False,
+                                  f"step 2: {detail}{note}")
     if kind != "ack":
         return HandpayResetResult(HandpayResetOutcome.TIMEOUT,
-                                  True, True, code, False,
-                                  f"step 2: {detail}")
+                                  acked, True, code, False,
+                                  f"step 2: {detail}{note}")
 
     # -- the machine has said "handpay was reset". Watch for exception 52. --
     confirmed = _await_confirmation(transport, address, proto, pace, sleep,
                                     confirm_polls, on_exception, on_frame)
     if confirmed:
         return HandpayResetResult(HandpayResetOutcome.RESET_OK,
-                                  True, True, code, True,
+                                  acked, True, code, True,
                                   "reset acked and confirmed by exception "
-                                  f"0x{HANDPAY_RESET_EXCEPTION:02X}")
+                                  f"0x{HANDPAY_RESET_EXCEPTION:02X}{note}",
+                                  to_credit_meter=credit)
     return HandpayResetResult(HandpayResetOutcome.RESET_OK,
-                              True, True, code, False,
+                              acked, True, code, False,
                               "the machine answered that the handpay was "
                               "reset (code 0x00); exception "
                               f"0x{HANDPAY_RESET_EXCEPTION:02X} not seen "
                               f"within {confirm_polls} polls, it follows "
-                              "once the handpay's record has been read")
+                              "once the handpay's record has been read"
+                              f"{note}", to_credit_meter=credit)
 
 
 def _await_confirmation(transport, address, proto, pace, sleep,

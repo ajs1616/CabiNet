@@ -390,7 +390,10 @@ class HandpayLatch:
     #   "credit"     put on the credit meter: by the hub's reset (A8 with
     #                the credit-meter method, then 94), or with the
     #                machine's own reset-to-credit key;
-    #   "hand"       paid by the attendant (the handpay key). This is the
+    #   "hand"       paid by the attendant: the handpay key at the
+    #                machine, or the hub's own reset when the machine
+    #                does not offer the credit meter for this handpay (a
+    #                cash-out it could not pay, no printer). This is the
     #                one the hub books;
     #   "unknown"    keyed off at the machine and the meters do not say
     #                which. Not booked;
@@ -432,6 +435,8 @@ class HandpayLatch:
         self._seq = 0
         self._credits = None        # newest 0x1A reading, in credits
         self._resetting = False     # a hub reset is running
+        self._reset_rec = None      # its handpay, once the 0x52 has come
+        self._orphan = None         # a hub reset paid by hand, no record
         self._settling = None       # a key-off waiting for the meters
         self._jackpot = None        # newest Total Jackpot reading
         self._after = {}            # readings taken since the wait ended
@@ -449,7 +454,10 @@ class HandpayLatch:
                             self.pending["since"])
         elif code == HANDPAY_RESET_EXCEPTION and self.pending is not None:
             if self._resetting:
-                self._finish("credit", "the hub's reset")
+                # the hub's own reset. Where it went (credit meter, or
+                # paid by hand) is known when the reset returns: kept
+                # for on_reset_ok.
+                self._reset_rec, self.pending = self.pending, None
             else:
                 # keyed off at the machine: by hand, unless the credit
                 # meter shows it went there
@@ -493,6 +501,7 @@ class HandpayLatch:
     JACKPOT_WAIT_SEC = 20.0
 
     def _reading(self, which, value) -> None:
+        self._orphan_reading(which, value)
         rec = self._settling
         if rec is None or self._clock() < self._settle_at:
             return
@@ -532,6 +541,35 @@ class HandpayLatch:
             how = "credit" if on_credit_meter else "hand"
         self._publish(rec, how, "keyed off at the machine")
 
+    def _orphan_reading(self, which, value) -> None:
+        """A hub reset paid a handpay by hand while this satellite held
+        no record of it (it was restarted during the lockup, or the
+        record was dropped). A cash-out the machine could not pay is the
+        credit meter itself: what left the meter with the reset is what
+        was paid. Judged on the first credits reading taken at least the
+        settle time after the reset."""
+        rec = self._orphan
+        if rec is None or which != "credits" \
+                or self._clock() < rec["at"]:
+            return
+        self._orphan = None
+        before = rec["credits"]
+        paid = before - value if isinstance(before, int) else 0
+        if paid <= 0:
+            logger.warning("🧾 the hub's reset paid a handpay by hand, no "
+                           "record of it was held and the credit meter "
+                           "does not show an amount ({} -> {}) — NOT "
+                           "booked", before, value)
+            return
+        self._publish({"since": rec["since"],
+                       "code": f"0x{HANDPAY_PENDING_EXCEPTION:02X}",
+                       "group": 0, "level": 0x80, "amount": paid,
+                       "partial": 0, "resetId": 0,
+                       "kind": "cancelledCredits", "inCents": False,
+                       "creditsAtLockup": before},
+                      "hand", "the hub's reset (amount from the credit "
+                      "meter)")
+
     def begin_reset(self) -> None:
         """A hub handpay_reset is about to run: a 0x52 that arrives
         inside it is that reset's, not a key at the machine."""
@@ -539,6 +577,15 @@ class HandpayLatch:
 
     def end_reset(self) -> None:
         self._resetting = False
+
+    def on_reset_failed(self) -> None:
+        """The hub's reset did not go through, yet a 0x52 came while it
+        ran: somebody keyed the handpay off at the machine in the same
+        second. Judged like any key-off at the machine."""
+        if self._reset_rec is not None:
+            self._settling, self._reset_rec = self._reset_rec, None
+            self._settle_at = self._clock() + self._settle_sec
+            self._after = {}
 
     def _finish(self, how, by) -> None:
         rec, self.pending = self.pending, None
@@ -550,19 +597,36 @@ class HandpayLatch:
                          clearedAt=time.strftime("%Y-%m-%dT%H:%M:%S"))
         logger.info("🧾 handpay ended: {} ({})", how, by)
 
-    def on_reset_ok(self) -> None:
+    def on_reset_ok(self, to_credit_meter: bool = True) -> None:
         """A handpay_reset hub command came back ok=true (poll thread).
-        Usually a no-op — the 0x52 drained in the reset's confirm window
-        already cleared the latch — but a confirm-window miss must not
-        leave a stale HANDPAY banner after a machine-acked reset."""
-        if self.pending is not None:
-            self._finish("credit", "the hub's reset")
+        The handpay ends here, whether its 0x52 was drained in the
+        reset's confirm window or not (a confirm-window miss must not
+        leave a stale HANDPAY banner after a machine-acked reset).
+
+        to_credit_meter says where it went. True: on the credit meter,
+        nothing to book. False: the machine did not offer the credit
+        meter (a cash-out it could not pay), the reset was a standard
+        one and the handpay was PAID BY HAND with the hub as the
+        attendant — the hub books it, as it books the handpay key."""
+        rec, self._reset_rec = self._reset_rec, None
+        if rec is None and self.pending is not None:
+            rec, self.pending = self.pending, None
             logger.info("🧾 handpay latch cleared (handpay_reset acked)")
+        how = "credit" if to_credit_meter else "hand"
+        if rec is not None:
+            self._publish(rec, how, "the hub's reset")
+        elif not to_credit_meter:
+            # paid by hand, and no record here to say how much
+            self._orphan = {"since": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                            "credits": self._credits,
+                            "at": self._clock() + self._settle_sec}
 
     def on_no_handpay(self) -> None:
-        """The machine answered a reset attempt "not currently in a
-        handpay condition" (A8 or 94, code 02). That is its own word that
-        there is nothing pending."""
+        """The machine answered the reset itself (94) "not currently in
+        a handpay condition" (code 02). That is its own word that there
+        is nothing pending. (Code 02 to A8 alone is not: a Bluebird 1
+        gives it while locked up on a cash-out it could not pay.)"""
+        self.on_reset_failed()
         if self.pending is not None:
             self._finish("gone", "the machine says it is in no handpay")
             logger.info("🧾 handpay latch cleared (the machine says it is "
@@ -2496,8 +2560,10 @@ def main():
             return result
         try:
             if cmd.get("type") == "handpay_reset":
-                # Two-step reset-to-credits (core/sas_handpay_reset.py:
-                # 0xA8 method-select -> 0x94 reset -> 0x52 confirm) via
+                # Two-step reset (core/sas_handpay_reset.py: 0xA8
+                # method-select -> 0x94 reset -> 0x52 confirm; a standard
+                # reset, paid by hand, when the machine does not offer
+                # the credit meter for this handpay) via
                 # the poller's bridge entry point — same transport, same
                 # poll thread; the ~1.4 s worst-case block (paced at the
                 # SAS floor) is fine here. No parameters to validate —
@@ -2509,13 +2575,17 @@ def main():
                 finally:
                     hp_latch.end_reset()
                 if res.ok:
-                    # C3: a machine-acked reset clears the HANDPAY banner
-                    # (no-op if the 0x52 drained in the confirm window
-                    # already did — the latch logs once either way).
-                    hp_latch.on_reset_ok()
+                    # C3: a machine-acked reset ends the handpay. Where
+                    # it went decides whether the hub books it: the
+                    # credit meter (nothing to book) or paid by hand.
+                    hp_latch.on_reset_ok(res.to_credit_meter)
                 elif res.outcome.value == "no_handpay":
                     hp_latch.on_no_handpay()
+                else:
+                    hp_latch.on_reset_failed()
                 result["ok"] = res.ok
+                result["toCreditMeter"] = bool(res.ok and
+                                               res.to_credit_meter)
                 result["outcome"] = res.outcome.value
                 result["detail"] = res.detail
                 # "ack" stays the channel's one success verdict (the UI

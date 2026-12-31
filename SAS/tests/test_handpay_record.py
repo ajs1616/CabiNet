@@ -32,6 +32,10 @@ SEEN = {
     "progressive level 2": "011b00020001929100000001000000000000000000006102",
     "the $10,750.00 win": "011b0000000107500000000100000000000000000000e0e3",
     "a $22,500.00 win": "011b000000022500000000010000000000000000000097b5",
+    # a WMS Bluebird 1 with no printer, 2026-12-31: the cash-out button
+    # at 8,555 credits. Level 80 cancelled credits, Reset ID 00.
+    "a cash-out with no printer":
+        "011b00800000008555000000000000000000000000001d92",
 }
 
 
@@ -341,7 +345,115 @@ class TestTheWait:
         latch.begin_reset()
         latch.on_exception(RESET)
         latch.end_reset()
+        latch.on_reset_ok()         # the reset returns: to the credit meter
         assert latch.last["how"] == "credit"
+
+
+class TestTheHubPaysByHand:
+    """A machine with no printer locks up on a cash-out it cannot pay.
+    The credit meter is not on offer (Reset ID 00), so the hub's reset is
+    a standard one: the handpay is paid by hand with the hub as the
+    attendant, and that is the one the hub books (2026-12-31)."""
+
+    def cashout(self, **kw):
+        return lockup(HandpayLatch(**kw), credits=8555,
+                      seen="a cash-out with no printer")
+
+    def test_the_record(self):
+        latch = self.cashout(settle_sec=0)
+        assert (latch.pending["kind"], latch.pending["amount"],
+                latch.pending["resetId"], latch.pending["inCents"]) == \
+            ("cancelledCredits", 8555, 0, False)
+
+    def test_a_standard_reset_from_the_hub_is_paid_by_hand(self):
+        latch = self.cashout(settle_sec=0)
+        latch.begin_reset()
+        latch.on_exception(RESET)            # arrives inside the reset
+        latch.end_reset()
+        assert latch.last is None            # not judged before it returns
+        latch.on_reset_ok(to_credit_meter=False)
+        assert latch.pending is None
+        assert (latch.last["how"], latch.last["amount"],
+                latch.last["by"]) == ("hand", 8555, "the hub's reset")
+        assert latch.last["seq"] == 1
+
+    def test_the_same_when_the_52_is_not_seen(self):
+        latch = self.cashout(settle_sec=0)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_reset_ok(to_credit_meter=False)
+        assert (latch.last["how"], latch.last["amount"]) == ("hand", 8555)
+
+    def test_an_answer_of_no_handpay_to_the_reset_itself_ends_it(self):
+        latch = self.cashout(settle_sec=0)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_no_handpay()
+        assert latch.pending is None and latch.last["how"] == "gone"
+
+    def test_a_reset_that_fails_leaves_the_handpay_pending(self):
+        latch = self.cashout(settle_sec=0)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_reset_failed()
+        assert latch.pending["amount"] == 8555 and latch.last is None
+
+    def test_keyed_off_at_the_machine_while_the_hub_was_trying(self):
+        now = [100.0]
+        latch = self.cashout(clock=lambda: now[0])
+        latch.begin_reset()
+        latch.on_exception(RESET)            # the attendant's key, not ours
+        latch.end_reset()
+        latch.on_reset_failed()
+        assert latch.last is None            # waits for the meters
+        now[0] += 10
+        latch.on_credits(0)
+        assert (latch.last["how"], latch.last["by"]) == \
+            ("hand", "keyed off at the machine")
+
+    def test_no_record_held_the_credit_meter_says_how_much(self):
+        """The satellite was restarted while the machine stood locked
+        up, so it holds no record. A cash-out that could not be paid IS
+        the credit meter: what left it with the reset was paid."""
+        now = [100.0]
+        latch = HandpayLatch(clock=lambda: now[0])
+        latch.on_credits(8555)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_reset_ok(to_credit_meter=False)
+        assert latch.last is None
+        latch.on_credits(8555)               # a reading from before
+        assert latch.last is None            # too soon to judge
+        now[0] += 10
+        latch.on_credits(0)
+        assert (latch.last["how"], latch.last["amount"],
+                latch.last["kind"], latch.last["inCents"]) == \
+            ("hand", 8555, "cancelledCredits", False)
+        assert latch.last["since"] and latch.last["seq"] == 1
+        latch.on_credits(0)
+        assert latch.last["seq"] == 1        # once
+
+    def test_no_record_and_the_meter_did_not_fall_books_nothing(self):
+        now = [100.0]
+        latch = HandpayLatch(clock=lambda: now[0])
+        latch.on_credits(500)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_reset_ok(to_credit_meter=False)
+        now[0] += 10
+        latch.on_credits(500)
+        assert latch.last is None
+
+    def test_no_record_and_it_went_to_the_credit_meter_books_nothing(self):
+        now = [100.0]
+        latch = HandpayLatch(clock=lambda: now[0])
+        latch.on_credits(500)
+        latch.begin_reset()
+        latch.end_reset()
+        latch.on_reset_ok()                  # to the credit meter
+        now[0] += 10
+        latch.on_credits(0)
+        assert latch.last is None
 
 
 def test_the_report_carries_both():
