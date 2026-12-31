@@ -1671,28 +1671,44 @@ async function sasLinkSet(egm,sel){
    amount on the wire, so an unlinked tile draws no big number at all
    (never a fake one); linked tiles pass the G2S record's amount in. The
    🔑 button blind-fires handpay_reset (no modal — an idle machine
-   answers no_handpay). ⚖️ MONEY LAW: this button keys off to the CREDIT
-   METER, always — the "pays the win to the carded-in wallet" wording is
-   the G2S over-limit variant's alone and never appears here.
+   answers no_handpay). ⚖️ WHERE THE MONEY GOES is the machine's call and
+   the button SAYS it (2026-12-31, the owner: "the button in the UI still
+   says reset to credits even tho it won't be"). A win the machine will
+   put on its credit meter is keyed off to credits. One it will not
+   (resetId 0: a cash-out it could not pay with no printer, or a win too
+   large for the meter) is reset the standard way and BOOKED AS PAID, to
+   the wallet of whoever is carded in, the House when nobody is — the
+   same rule and the same words as the G2S over-limit button.
    Shared: rendered on the sasTile AND on a G2S card whose linked SAS
    leg has the lockup — the SAME banner + reset, never a fork. */
+/* resetId 0 in the machine's own handpay record: it will not put this
+   one on the credit meter, so the hub's reset books it as paid */
+function sasHpByHand(hp){ return !!(hp&&hp.amount!=null&&hp.resetId===0); }
 function sasJackBanner(key,m,amtMc){
   const hp=(m||{}).pendingHandpay;
   /* the amount: the machine's own SAS handpay record (v0.3.28), else what
      a linked tile passes from the G2S record (an older satellite sends
      no amount) */
   const amt=hp?(Number(hp.amountMc)||Number(amtMc)||0):0;
-  /* resetId 0: the machine will not put this one on the credit meter */
-  const byHand=hp&&hp.amount!=null&&hp.resetId===0;
+  const byHand=sasHpByHand(hp);
+  /* a cash-out the machine could not pay is not a jackpot */
+  const cashOut=hp&&hp.kind==="cancelledCredits";
   return hp?`<div class="jackpot">
-      <div class="jt">JACKPOT · HANDPAY</div>
+      <div class="jt">${cashOut?"CASH OUT":"JACKPOT"} · HANDPAY</div>
       ${amt>0?`<div class="ja">${esc(fmtAmt(amt))}</div>`:""}
       <div class="js">${chip("lockup","warn","SAS "+String(hp.code||"0x51"))}
         since ${clock(hp.since)} · machine is asking for a key-off</div>
-      ${byHand?`<div class="js">Too large for this machine's credit meter: it is keyed off at the machine and booked as paid by hand.</div>`:""}
-      <button class="btn" onclick="sasHpClear('${jsq(key)}',this)">
+      ${byHand?`<div class="js">${cashOut
+        ?"This machine could not pay the cash-out itself (no printer)."
+        :"Too large for this machine's credit meter."}
+        The machine will not put it on the credit meter: the reset books it as paid.</div>`:""}
+      ${byHand
+      ?`<button class="btn" onclick="sasHpClear('${jsq(key)}',this)">
+        <span class="bl">🔑 Reset Handpay</span>
+        <span class="ba">pays it to the carded-in wallet (House if nobody's carded)</span></button>`
+      :`<button class="btn" onclick="sasHpClear('${jsq(key)}',this)">
         <span class="bl">🔑 Reset to Credits</span>
-        <span class="ba">key off to the credit meter</span></button>
+        <span class="ba">key off to the credit meter</span></button>`}
     </div>`:"";
 }
 /* One protocol-agnostic floor: SAS machines render beside the G2S tiles,
@@ -2925,6 +2941,11 @@ function koNote(ko){
 /* typed verdict -> honest words; tolerates an old smib that answers in
    the bonus shape ("result":"rejected: unknown type") */
 function koVerdict(r){
+  /* toCreditMeter false: the machine did not offer its credit meter, the
+     reset was the standard one and the hub books the amount as paid */
+  if(r.outcome==="reset_ok"&&r.toCreditMeter===false)
+    return {ok:true, msg:"handpay reset — booked as paid, to the carded-in "
+      +"wallet (House if nobody's carded)"};
   const M={
     reset_ok:[true,"handpay keyed off — the win is on the credit meter"],
     no_handpay:[false,"machine says it is not in a handpay lockup"],
@@ -2954,14 +2975,20 @@ function renderKeyOffModal(key){
   const m=((S.status||{}).sas||{})[key]||{};
   const name=getNick(key)||m.smibId||key;
   $("m-title").textContent="🔑 Reset handpay — "+name;
+  const byHand=sasHpByHand(m.pendingHandpay);
   setHTML($("m-body"),`
-    <p class="none" style="margin:0 0 10px">Keys a locked-up handpay off to
-      the CREDIT METER — no paper, the attendant-key moment without the
-      key. If the machine is not in a handpay lockup it will say so. The
-      machine answers in a moment.</p>
+    <p class="none" style="margin:0 0 10px">${byHand
+      ?`Resets a locked-up handpay the machine will not put on its credit
+      meter. It is booked as paid: to the wallet of whoever is carded in
+      at the machine, the House if nobody is.`
+      :`Keys a locked-up handpay off to the CREDIT METER — no paper, the
+      attendant-key moment without the key. One the machine will not put
+      on its credit meter is booked as paid instead, to the carded-in
+      wallet (House if nobody's carded).`} If the machine is not in a
+      handpay lockup it will say so. The machine answers in a moment.</p>
     <div class="btnrow">
       <button class="btn slim gold" onclick="keyOffSend('${jsq(key)}')">
-        <span class="bl">🔑 Reset to credits</span>
+        <span class="bl">${byHand?"🔑 Reset handpay":"🔑 Reset to credits"}</span>
         <span class="ba">sends to the machine</span></button>
     </div>
     ${koNote(KEYOFF[key])}`);
