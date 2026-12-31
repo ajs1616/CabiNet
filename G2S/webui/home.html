@@ -1699,7 +1699,7 @@ function sasJackBanner(key,m,amtMc){
       <div class="js">${chip("lockup","warn","SAS "+String(hp.code||"0x51"))}
         since ${clock(hp.since)} · machine is asking for a key-off</div>
       ${byHand?`<div class="js">${cashOut
-        ?"This machine could not pay the cash-out itself (no printer)."
+        ?"This machine could not pay the cash-out itself."
         :"Too large for this machine's credit meter."}
         The machine will not put it on the credit meter: the reset books it as paid.</div>`:""}
       ${byHand

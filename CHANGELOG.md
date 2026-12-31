@@ -1,8 +1,9 @@
 # Changelog
 
 ## v0.3.34
-- **A machine with no printer can be reset from the hub.** A cash-out
-  such a machine cannot pay locks it up on a handpay it will not put
+- **A machine that cannot print can be reset from the hub.** A cash-out
+  a machine cannot pay (no printer, or one that is not working) locks
+  it up on a handpay it will not put
   back on its credit meter. The hub's reset asked for the credit meter
   first, took the machine's answer for "no handpay", never sent the
   reset and dropped the handpay from the Floor, with the machine still
