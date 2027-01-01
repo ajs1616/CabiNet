@@ -7264,6 +7264,13 @@ class G2SHost:
         # An arm the satellite could not make (the machine's host cashout
         # is off): drop the pin so no page shows a fake ON.
         self._drop_refused_cashout_arms(cr, key)
+        # A machine switched to "cashout to host" while a player is carded
+        # in: their wallet takes its cash-outs from the next press on
+        # (_auto_arm_cash_out; a no-op when nobody is carded, when it is
+        # already armed, or when it was tried for this setting).
+        for owner in ([m for m, sk in list(self.sas_links.items())
+                       if sk == key] or [key]):
+            self._auto_arm_cash_out(owner)
         # Tournament-pin reaper: an answered NON-crediting tournament pull
         # (lock_failed / no_credits on a cancel sweep whose runner already
         # stood down) must retire its House pin HERE — no observer tick
@@ -7538,6 +7545,87 @@ class G2SHost:
         if armed is None:
             armed = self._glass_cash_out_armed = {}
         return armed
+
+    def _cash_out_off_by_player(self):
+        """Machines whose carded player switched TO WALLET off themselves
+        this session (getattr: __new__-built harness engines predate it)."""
+        off = getattr(self, "_glass_cash_out_off", None)
+        if off is None:
+            off = self._glass_cash_out_off = set()
+        return off
+
+    def _cash_out_auto_tried(self):
+        """machine -> (account, the machine's host cashout status byte) the
+        hub last armed by itself, so a refused or undone arm is not sent
+        again on every report."""
+        tried = getattr(self, "_glass_cash_out_auto", None)
+        if tried is None:
+            tried = self._glass_cash_out_auto = {}
+        return tried
+
+    def _auto_arm_cash_out(self, egm_id):
+        """THE MACHINE DECIDES (the owner, 2027-01-01: "if the machine is
+        deciding to cash out to host instead of a printer we should accept
+        the request"). A machine whose operator set cashout to host asks
+        the host on every press of its CASH OUT button (exception 6A).
+        Until v0.3.36 the satellite declined unless the carded player had
+        found the TO WALLET switch and turned it on, so a player logged in
+        at a machine SET to pay the host got a ticket.
+
+        Now a carded player's wallet takes it without being asked: when
+        someone with a wallet is carded in at a machine that sends its
+        cash-outs to the host, the hub arms the button for that wallet,
+        exactly as the switch does (glass_cash_out_to_wallet, auto=True).
+        The switch still shows it and still turns it off: a player who
+        wants a ticket switches TO WALLET off, and that holds for the
+        session.
+
+        Not armed by itself:
+          * nobody carded in, or a card with no wallet: the satellite
+            declines, and the machine pays its other way (a ticket; or it
+            locks up, on a machine set to host only, and the hub's reset
+            clears that — the owner, 2026-12-31);
+          * a machine whose cashout to host is OFF at that moment, which
+            is how a machine set to HOST CONTROLLED stands until the host
+            switches it: it prints tickets, and sending them to a wallet
+            is the player's choice with the switch, as before;
+          * a machine with no SAS side (an AVP): its WAT cash-out is the
+            player's switch, as before.
+        Tried once per session and setting: an arm the satellite then
+        refuses is not sent again every second. Never raises."""
+        try:
+            leg = self.linked_leg(egm_id)
+            if not leg:
+                return
+            with self.sas_lock:
+                entry = dict(self.sas_machines.get(leg) or {})
+            hc = self.sas_host_cashout(entry)
+            if not hc or not hc["enabled"]:
+                return
+            with self.companion_lock:
+                card = dict(self.card_sessions.get(egm_id) or {})
+            acct_id = card.get("accountId")
+            if not acct_id or egm_id in self._cash_out_off_by_player():
+                return
+            acct = self.account_store.get(acct_id)
+            if acct is None or acct.get("kind") != "player":
+                return
+            mark = (acct_id, (entry.get("aft") or {}).get("hostCashoutStatus"))
+            with self._glass_pin_lock:
+                if self._glass_cash_out_pin.get(egm_id) == acct_id \
+                        or self._cash_out_auto_tried().get(egm_id) == mark:
+                    return
+                self._cash_out_auto_tried()[egm_id] = mark
+            tok = self.glass_sessions.peek_egm(egm_id)[0]
+            code, r = self.glass_cash_out_to_wallet(
+                egm_id, acct_id, True, expect_tok=tok, auto=True)
+            log.info("🏦 [%s] this machine sends its cash-outs to the host: "
+                     "armed for %s's wallet by itself (%s)", egm_id,
+                     card.get("name") or acct_id,
+                     "ok" if code == 200 else (r or {}).get("error"))
+        except Exception as e:  # noqa: BLE001 — a card-in must never fail on it
+            log.error("auto-arm of the cash-out failed: %s: %s",
+                      type(e).__name__, e)
 
     def _drop_refused_cashout_arms(self, command_results, key):
         """Un-pin a cash-out arm the satellite answered it could NOT make.
@@ -8746,6 +8834,7 @@ class G2SHost:
             # poll.
             log.info("💳 [%s] card IN — %s (uid=%s tier=%s, SAS machine)",
                      egm_id, name, uid, tier)
+            self._auto_arm_cash_out(egm_id)
             return
         # enqueue OUTSIDE companion_lock (_enqueue takes assoc.lock)
         self.enqueue_set_id_validation(
@@ -8763,6 +8852,7 @@ class G2SHost:
         # player (no-op unless the SPA is known resident — a fresh
         # recovery push above ends in its own show).
         self._glass_follow(assoc, True)
+        self._auto_arm_cash_out(egm_id)
 
     def pin_login(self, egm_id, pin, peer=None):
         """POST /api/glass/pinlogin — a player types their PIN on the glass
@@ -8844,6 +8934,7 @@ class G2SHost:
             # no G2S side (is_sas_only): nothing is sent to the machine
             log.info("🔢 [%s] card IN — %s by PIN (uid=%s, SAS machine%s)",
                      egm_id, name, uid, f", from {peer}" if peer else "")
+            self._auto_arm_cash_out(egm_id)
             return {"ok": True, "name": name}
         self.enqueue_set_id_validation(
             assoc, dev, True, id_number=uid, id_type="G2S_player",
@@ -8852,6 +8943,7 @@ class G2SHost:
                  name, uid, dev, f" from {peer}" if peer else "")
         self._glass_recovery_push(assoc)
         self._glass_follow(assoc, True)
+        self._auto_arm_cash_out(egm_id)
         return {"ok": True, "name": name}
 
     def _pin_login_failed(self, egm_id, peer=None):
@@ -9060,6 +9152,10 @@ class G2SHost:
         with self._glass_pin_lock:
             had_pin = self._glass_cash_out_pin.pop(egm_id, None)
             self._cash_out_armed().pop(egm_id, None)
+            # the session's own TO WALLET choice, and what the hub armed
+            # by itself for it (_auto_arm_cash_out), end with it
+            self._cash_out_off_by_player().discard(egm_id)
+            self._cash_out_auto_tried().pop(egm_id, None)
         # A cash-out to wallet they asked for that the satellite is still
         # trying: it is told to drop it (below), so nothing of the NEXT
         # player's is pulled to this one's wallet.
@@ -12349,7 +12445,7 @@ class G2SHost:
         return (200 if ok else 400), payload
 
     def glass_cash_out_to_wallet(self, egm_id, account_id, enable,
-                                 expect_tok=None):
+                                 expect_tok=None, auto=False):
         """cashOutToWallet — arm/disarm the machine's own CASH-OUT BUTTON so
         that pressing it routes the machine's credits to the player's wallet
         over the cabinet's NATIVE protocol. Moves NO money itself — the money
@@ -12380,6 +12476,16 @@ class G2SHost:
         the pin is armed ONLY while the requester's token is STILL this EGM's
         live session, so a card switch (A->B) landing in the gap can't re-arm
         A's pin after B's card-in cleared it. Returns (httpStatus, dict)."""
+        if not auto:
+            # The player's own choice with the TO WALLET switch, kept for
+            # the session: OFF means "a ticket, please" even on a machine
+            # that sends its cash-outs to the host (_auto_arm_cash_out).
+            off = self._cash_out_off_by_player()
+            if enable:
+                off.discard(egm_id)
+            else:
+                off.add(egm_id)
+
         def _arm_pin():
             """The shared TOCTOU-guarded pin set/pop under _glass_pin_lock.
             Returns None on success, else a (status, dict) refusal."""

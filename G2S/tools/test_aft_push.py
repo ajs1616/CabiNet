@@ -524,6 +524,7 @@ def main():
         CASH_OUT_ERROR_SEC = G.G2SHost.CASH_OUT_ERROR_SEC
         linked_leg = G.G2SHost.linked_leg
         is_sas_only = G.G2SHost.is_sas_only
+        _cash_out_off_by_player = G.G2SHost._cash_out_off_by_player
         _cash_out_pulls = G.G2SHost._cash_out_pulls
         _cash_out_pull_waiting = G.G2SHost._cash_out_pull_waiting
         _cash_out_note = G.G2SHost._cash_out_note
