@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.3.36
+- **A machine set to cash out to the host pays a logged-in player's
+  wallet.** A machine whose operator set "cashout to host" asks the host
+  at every press of its CASH OUT button. The host declined unless the
+  player had found the TO WALLET switch and turned it on, so a player
+  logged in at a machine set to pay the host got a ticket. Now, when
+  someone with a wallet cards in (by card or PIN) at such a machine, the
+  button is theirs at once; a machine switched over mid-session follows
+  on its next report. The TO WALLET switch shows ON and still turns it
+  off: a player who wants a ticket switches it off, and that holds until
+  they card out. A machine whose cashout to host is off is unchanged:
+  it prints tickets, and the switch is the player's choice.
+- **New setting: cash out to host with nobody carded in.** Settings ▸
+  House, off by default. Off, as before: with nobody carded in the
+  machine is declined and pays its other way, a ticket, or a lockup on
+  a machine with no printer (reset it from the Floor). On: the credits
+  go to the House, so a floor with no printers and no card readers has
+  a CASH OUT button that works. A player who cards in takes it over for
+  their own wallet, and it returns to the House when they card out. A
+  carded player whose wallet has been removed is never replaced by the
+  House. Switching it off tells every machine at once.
+- **The tile's last-command chip speaks in words.** It showed the
+  satellite's own result word ("ack", "sent", "reset_ok"). It now reads
+  "enabled", "disabled", "handpay reset", "credits added", "transfers
+  set up", "bonus sent", or what did not happen.
+- Hub only: no satellite changes in this release.
+
 ## v0.3.35
 - **A machine with no G2S cards a player in.** By design a machine that
   talks only SAS gets its player side from its satellite's card reader
