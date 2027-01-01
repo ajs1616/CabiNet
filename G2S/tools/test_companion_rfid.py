@@ -1767,7 +1767,10 @@ def sas_only_machine():
     eng.sas_machines[K] = {
         "smibId": "smib-bb1", "address": "1", "online": True,
         "receivedAt": time.time(), "peer": PEER, "meters": {"0x1A": 500},
-        "aft": {"hostCashoutStatus": 3}}
+        # host controlled, and off: the machine prints tickets until the
+        # player's TO WALLET switch says otherwise (nothing is armed by
+        # itself here; machine_decides_cash_out covers a machine that asks)
+        "aft": {"hostCashoutStatus": 1}}
     aj = player(eng, "AJ", "A1A00001", cents=10000)
     sam = player(eng, "Sam", "51A00001", cents=5000)
     player(eng, "Dana", "DA4A0001", admin=True)
@@ -1907,6 +1910,270 @@ def sas_only_machine():
     check("two SAS machines behind one address: the screen is not guessed",
           eng.machine_for_peer(PEER) is None
           and eng.glass_state("", peer=PEER).get("ok") is False)
+
+
+def machine_decides_cash_out():
+    """The owner, 2027-01-01: "if the machine is deciding to cash out to
+    host instead of a printer we should accept the request". A machine set
+    to send its cash-outs to the host asked on every press and was declined
+    unless the carded player had turned TO WALLET on; they got a ticket."""
+    print("— a machine that sends its cash-outs to the host: the carded "
+          "player's wallet takes them")
+    import threading as _th
+    import itertools as _it
+    K, PEER = "smib-bb1/1", "192.168.50.104"
+    ON, HOSTCTL_OFF, HOSTCTL_ON, OFF, HARD = 2, 1, 3, 0, 6
+
+    def floor(status):
+        eng = menu_engine("M_G2S")
+        for attr, val in (("_glass_fund_lock", _th.Lock()),
+                          ("_glass_fund_reserves", []),
+                          ("_fob_seq", _it.count(1))):
+            if not hasattr(eng, attr):
+                setattr(eng, attr, val)
+        eng.sas_machines[K] = {
+            "smibId": "smib-bb1", "address": "1", "online": True,
+            "receivedAt": time.time(), "peer": PEER, "meters": {"0x1A": 500},
+            "aft": {"hostCashoutStatus": status}}
+        eng.aj = player(eng, "AJ", "A1A00001", cents=10000)
+        eng.sam = player(eng, "Sam", "51A00001", cents=5000)
+        eng.hub_store.fob_set("B0B00001", tier="player")   # a card, no wallet
+        eng.account_store.set_pin(eng.aj, "482913")
+        eng._n = 0
+        eng._hist = []
+        # what the cash-out settle keeps between reports (the engine here is
+        # built without its constructor)
+        eng._aft_cashouts_settled = set()
+        eng._aft_cashout_unconfirmed = set()
+        return eng
+
+    def tapx(eng, uid, smib="smib-bb1", peer=PEER, comp="companion-bb1"):
+        eng._n += 1
+        return report(eng, taps=[tap(eng._n, uid=uid)], comp=comp, g2s=None,
+                      smib=smib, peer=peer)
+
+    def arms(eng):
+        # every arm/disarm sent to the satellite so far. The queue is
+        # emptied into a history as a satellite's report would empty it:
+        # the hub holds only a few commands per satellite at a time.
+        q = eng.sas_commands.get("smib-bb1") or []
+        eng._hist.extend(q)
+        q.clear()
+        return [(c.get("accountId"), c.get("enable")) for c in eng._hist
+                if c.get("type") == "aft_set_host_cashout"]
+
+    eng = floor(ON)
+    tapx(eng, "A1A00001")
+    check("a card-in there arms the machine's CASH OUT button for that "
+          "wallet, with no switch touched",
+          arms(eng) == [(eng.aj, True)]
+          and eng._sas_cashout_pin(K, {}) == eng.aj, arms(eng))
+    tok = eng.glass_state(K, peer=PEER).get("sess")
+    check("and the TO WALLET switch shows ON",
+          eng.glass_data(tok, "cashout")[1].get("cashOutToWat") is True)
+    eng._auto_arm_cash_out(K)
+    eng._auto_arm_cash_out(K)
+    check("once: later reports do not send it again", len(arms(eng)) == 1)
+    code, r = act(eng, tok, "cashOutToWallet", enable=False)
+    eng._auto_arm_cash_out(K)
+    check("a player who wants a ticket switches it OFF, and it stays off "
+          "for the session",
+          code == 200 and arms(eng)[-1][1] is False
+          and eng._sas_cashout_pin(K, {}) is None and len(arms(eng)) == 2,
+          arms(eng))
+    code, r = act(eng, tok, "cashOutToWallet", enable=True)
+    check("and back ON when they say so",
+          code == 200 and arms(eng)[-1] == (eng.aj, True))
+    tapx(eng, "51A00001")                       # Sam takes the seat
+    check("the next player is armed for THEIR wallet, after the first "
+          "one's is undone",
+          arms(eng)[-2:] == [(None, False), (eng.sam, True)]
+          and eng._sas_cashout_pin(K, {}) == eng.sam, arms(eng))
+    tapx(eng, "51A00001")                       # and leaves
+    check("card-out disarms it: with nobody carded in the machine is "
+          "declined and pays its other way",
+          arms(eng)[-1] == (None, False)
+          and eng._sas_cashout_pin(K, {}) is None)
+    n = len(arms(eng))
+    eng._auto_arm_cash_out(K)
+    check("nobody carded in: nothing is armed", len(arms(eng)) == n)
+    r = eng.pin_login(K, "482913")
+    check("a PIN login arms it the same way",
+          r.get("ok") is True and arms(eng)[-1] == (eng.aj, True))
+
+    eng = floor(ON)
+    tapx(eng, "B0B00001")
+    check("a card with no wallet is carded in and not armed",
+          K in eng.card_sessions and arms(eng) == [])
+
+    eng = floor(HARD)
+    tapx(eng, "A1A00001")
+    check("a machine set to host only (hard) is armed too",
+          arms(eng) == [(eng.aj, True)])
+
+    for status, what in ((OFF, "off"), (HOSTCTL_OFF, "host controlled and "
+                                                     "off")):
+        eng = floor(status)
+        tapx(eng, "A1A00001")
+        check(f"a machine whose cashout to host is {what} is not armed at "
+              "card-in: that is the player's switch", arms(eng) == [],
+              arms(eng))
+    tok = eng.glass_state(K, peer=PEER).get("sess")
+    code, r = act(eng, tok, "cashOutToWallet", enable=True)
+    check("where the switch still arms it as before",
+          code == 200 and arms(eng) == [(eng.aj, True)])
+
+    eng = floor(OFF)
+    tapx(eng, "A1A00001")
+    eng.sas_machines[K]["aft"] = {"hostCashoutStatus": ON}
+    eng._auto_arm_cash_out(K)
+    check("a machine switched to cashout to host while a player is carded "
+          "in is armed for them on the next report",
+          arms(eng) == [(eng.aj, True)])
+    with eng._glass_pin_lock:                   # the satellite refused it
+        eng._glass_cash_out_pin.pop(K, None)
+        eng._cash_out_armed().pop(K, None)
+    eng._auto_arm_cash_out(K)
+    check("an arm the satellite refused is not sent again every second",
+          len(arms(eng)) == 1)
+
+    eng = floor(HOSTCTL_ON)
+    tapx(eng, "A1A00001")
+    check("host controlled and found ON at card-in: the machine will ask, "
+          "so the wallet takes it",
+          arms(eng) == [(eng.aj, True)])
+
+    # a machine with both sides; and a plain G2S machine beside it
+    eng = floor(ON)
+    eng.sas_machines["smib-dual/1"] = {
+        "smibId": "smib-dual", "address": "1", "online": True,
+        "receivedAt": time.time(), "peer": "192.168.50.102",
+        "meters": {"0x1A": 100}, "aft": {"hostCashoutStatus": ON}}
+    eng.sas_links["M_G2S"] = "smib-dual/1"
+    report(eng, taps=[tap(1, uid="A1A00001")], comp="companion-dual",
+           g2s=None, smib=None, peer="192.168.50.102")
+    dual = [(c.get("accountId"), c.get("enable"))
+            for c in (eng.sas_commands.get("smib-dual") or [])
+            if c.get("type") == "aft_set_host_cashout"]
+    check("a machine with G2S and a SAS side is armed over its SAS side",
+          (eng.card_sessions.get("M_G2S") or {}).get("name") == "AJ"
+          and dual == [(eng.aj, True)], dual)
+    print("— the same machine with nobody carded in: the House takes it "
+          "only when the Settings option says so")
+    eng = floor(ON)
+    check("the option is off unless set",
+          eng.cash_out_uncarded_to_house() is False)
+    eng._auto_arm_cash_out(K)
+    check("off: nothing is armed, the machine pays its other way",
+          arms(eng) == [] and eng._sas_cashout_pin(K, {}) is None)
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "on")
+    eng._auto_arm_cash_out(K)
+    eng._auto_arm_cash_out(K)
+    check("on: the machine's CASH OUT button is armed for the House, once",
+          arms(eng) == [("house", True)]
+          and eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    # the first cash-out lands, and the route still stands after it (it
+    # used to be consumed like a tournament sweep's one-shot House pin:
+    # the owner switched the option off and the satellite stayed armed,
+    # and the NEXT cash-out left the machine with nowhere to land)
+    def cash_out(txn, cents=20000):
+        eng._settle_aft_cashouts([{
+            "type": "aft_cashout", "ok": True, "outcome": "completed",
+            "txnId": txn, "amountCents": cents, "accountId": "house"}], K)
+    held = []
+    eng._flag_unhomed_cashout = lambda *a, **k: held.append(a)
+    before = (eng.account_store.get("house") or {}).get(
+        "cashableMillicents", 0)
+    cash_out("CNTEST0001")
+    cash_out("CNTEST0002")
+    after = (eng.account_store.get("house") or {}).get(
+        "cashableMillicents", 0)
+    check("two cash-outs with nobody carded in both land on the House: "
+          "the route stands after the first",
+          after - before == 40000 * 1000 and held == []
+          and eng._sas_cashout_pin(K, {}) == "house", (after - before, held))
+    with eng._glass_pin_lock:                   # the pin is lost somehow
+        eng._glass_cash_out_pin.pop(K, None)
+        eng._cash_out_armed().pop(K, None)
+    n0 = len(arms(eng))
+    eng._auto_arm_cash_out(K)
+    check("a House route whose pin was lost is armed again on the next "
+          "report",
+          len(arms(eng)) == n0 + 1 and arms(eng)[-1] == ("house", True)
+          and eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    with eng._glass_pin_lock:                   # lost again, then switched off
+        eng._glass_cash_out_pin.pop(K, None)
+        eng._cash_out_armed().pop(K, None)
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "off")
+    eng._auto_arm_cash_out(K)
+    check("switched off, the satellite is disarmed even when the hub's "
+          "own pin was already gone",
+          arms(eng)[-1] == (None, False), arms(eng))
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "on")
+    eng._auto_arm_cash_out(K)
+    check("and on again arms it again",
+          arms(eng)[-1] == ("house", True))
+    eng._tournament_sweep_pins = {K: {"acct": "house"}}
+    cash_out("CNTEST0003")
+    check("a tournament sweep's own House pin is still used once and "
+          "consumed",
+          K not in eng._tournament_sweep_pins, eng._tournament_sweep_pins)
+    eng._tournament_sweep_pins = {}
+    eng._auto_arm_cash_out(K)                   # the standing route returns
+    tapx(eng, "A1A00001")
+    check("a player who cards in takes it over from the House",
+          arms(eng)[-1] == (eng.aj, True)
+          and eng._sas_cashout_pin(K, {}) == eng.aj, arms(eng))
+    tapx(eng, "A1A00001")                       # and cards out
+    check("and it goes back to the House when they card out",
+          arms(eng)[-2:] == [(None, False), ("house", True)]
+          and eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    tapx(eng, "A1A00001")
+    tok = eng.glass_state(K, peer=PEER).get("sess")
+    act(eng, tok, "cashOutToWallet", enable=False)
+    eng._auto_arm_cash_out(K)
+    check("a carded player who switched TO WALLET off gets their ticket: "
+          "the House does not step in over them",
+          eng._sas_cashout_pin(K, {}) is None and arms(eng)[-1][1] is False,
+          arms(eng))
+    tapx(eng, "A1A00001")                       # out: House again
+    eng.account_store.accounts.pop(eng.sam, None) \
+        if hasattr(eng.account_store, "accounts") else None
+    tapx(eng, "B0B00001")                       # a card with no wallet
+    eng._auto_arm_cash_out(K)
+    check("a card with no wallet leaves it with the House",
+          eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    tapx(eng, "B0B00001")
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "off")
+    eng._auto_arm_cash_out(K)
+    check("switched off again: the House arm is undone, once",
+          arms(eng)[-1] == (None, False)
+          and eng._sas_cashout_pin(K, {}) is None, arms(eng))
+    n = len(arms(eng))
+    eng._auto_arm_cash_out(K)
+    check("and nothing more is sent", len(arms(eng)) == n)
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "on")
+    eng.tournament = {"phase": "running"}
+    eng._auto_arm_cash_out(K)
+    check("not while a tournament is on: its sweep owns the House pin",
+          len(arms(eng)) == n)
+    eng.tournament = {"phase": "idle"}
+    for status, what in ((OFF, "off"), (HOSTCTL_OFF, "host controlled "
+                                                     "and off")):
+        e3 = floor(status)
+        e3.hub_store.set_host_setting("cashout_uncarded_house", "on")
+        e3._auto_arm_cash_out(K)
+        check(f"a machine whose cashout to host is {what} is never armed "
+              "for the House: it is not asking", arms(e3) == [])
+
+    eng2 = menu_engine("M_AVP")
+    aj2 = player(eng2, "AJ", "A1A00001", cents=100)
+    tap_at(eng2, "M_AVP", "A1A00001")
+    check("a machine with no SAS side is left to the player's switch",
+          "M_AVP" in eng2.card_sessions
+          and not any("setCashOut" in str(x) or "cashOutToWat" in str(x)
+                      for x in eng2.sent)
+          and not eng2._glass_cash_out_pin, eng2.sent[-1:])
 
 
 def admin_menu_money():
@@ -4503,6 +4770,7 @@ def main():
     glass_window_picker()
     admin_menus()
     sas_only_machine()
+    machine_decides_cash_out()
 
     print(f"\nRESULT: {_p} passed, {_f} failed")
     return 1 if _f else 0

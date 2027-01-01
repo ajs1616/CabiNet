@@ -108,6 +108,12 @@ MAX_DENOM_CENTS = 10_000
 # take-tracking removal 2026-07-15 — stale rows in an existing hub.db are
 # simply never read again.)
 HOST_SETTING_KEYS = ("sysval_fallback", "house_allow_negative",
+                     # 'on' = on a machine set to cash out to the host, a
+                     # cash-out with nobody carded in goes to the House.
+                     # ABSENT/'off' IS THE DEFAULT: the machine then pays
+                     # its other way (AJ 2027-01-01: optional, for floors
+                     # with no ticket printers).
+                     "cashout_uncarded_house",
                      "ticket_prop_name", "ticket_line1", "ticket_line2",
                      "ticket_title_cash", "ticket_rev",
                      # printed-ticket expiration in DAYS, 0/absent = never

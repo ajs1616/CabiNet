@@ -1894,11 +1894,22 @@ function sasAftChip(m){
   return chip("AFT ✗ · set asset on machine","warn");          // asset_unknown
 }
 function sasCmdChip(lb){
+  /* What the last thing asked of this machine came to, IN WORDS (the
+     owner, 2027-01-01, at a chip that read "🔓 ack": "What's with the ack
+     lock icon?"). It used to show the satellite's own result word: ack,
+     sent, reset_ok, registered, completed. The answer is still the
+     machine's; only the wording is ours. Green when the machine did it,
+     amber when it did not or did not say. */
   if(!lb) return "";
-  const T=lb.type, v=String(lb.outcome||lb.result||"sent");
-  if(T==="handpay_reset") return chip("🔑 "+v, lb.ok===true?"ok":"warn");
-  if(T==="aft_register")  return chip("🎫 "+v, lb.ok===true?"ok":"warn");
-  if(T==="aft_transfer")  return chip("🪙 "+v, lb.ok===true?"ok":"warn");
+  const T=lb.type, v=String(lb.outcome||lb.result||"");
+  const say=(ok,yes,no)=>chip(ok?yes:no, ok?"ok":"warn");
+  if(T==="handpay_reset")
+    return say(lb.ok===true, "🔑 handpay reset",
+      v==="no_handpay"?"🔑 no handpay to reset":"🔑 handpay not reset");
+  if(T==="aft_register")
+    return say(lb.ok===true, "🎫 transfers set up", "🎫 transfers not set up");
+  if(T==="aft_transfer")
+    return say(lb.ok===true, "🪙 credits added", "🪙 credits not added");
   // Since v0.3.15 the satellite says ok:true only when the machine
   // acknowledged the lock or unlock, and ok:false with the reason (nack,
   // busy, silent) when it did not. An older satellite sends no ok at all:
@@ -1906,15 +1917,18 @@ function sasCmdChip(lb){
   // carries result:"error: …" (truthy!) which must render warn.
   const sentOk=s=>!!s&&!/^error/i.test(String(s));
   const lockOk=lb.ok===undefined?sentOk(lb.result):lb.ok===true;
-  if(T==="sas_disable")   return chip("🔒 "+String(lb.result||"sent"),
-                                      lockOk?"ok":"warn");
-  if(T==="sas_enable")    return chip("🔓 "+String(lb.result||"sent"),
-                                      lockOk?"ok":"warn");
-  if(T==="set_validation_id") return chip("🎟️ "+v, lb.ok===true?"ok":"warn");
+  if(T==="sas_disable")
+    return say(lockOk, "🔒 disabled", "🔒 not disabled");
+  if(T==="sas_enable")
+    return say(lockOk, "🔓 enabled", "🔓 not enabled");
+  if(T==="set_validation_id")
+    return say(lb.ok===true, "🎟️ ticket number set", "🎟️ ticket number not set");
+  if(T==="aft_set_host_cashout"||T==="aft_cashout_pull"||T==="aft_cashout")
+    return "";          // the wallet's own lines say these; no chip
   if(T==="legacy_bonus"||!T)
-    return chip("🎁 "+String(lb.result||"sent"), lb.result==="ack"?"ok":"warn");
+    return say(lb.result==="ack", "🎁 bonus sent", "🎁 bonus not sent");
   // future/unknown command types: a neutral chip, never a "bonus"
-  return chip("• "+v, lb.ok===true||lb.result==="ack"?"ok":"warn");
+  return say(lb.ok===true||lb.result==="ack", "• done", "• not done");
 }
 /* AFT register — no input, so a direct fire (not a modal): POST
    /api/sas/command, toast the queue result, and the tile's AFT chip +
@@ -4936,6 +4950,24 @@ async function houseNegToggle(btn){
     "Bank "+(next?"can go negative":"floors at $0"));
   if(ok) tickStatus(); else{delete HOSTOPT.hneg; renderSettings();}
 }
+/* A machine set to cash out to the host, with nobody carded in: does the
+   House take it? Off by default (the machine then prints a ticket, or locks
+   up until it is reset from here). For a floor with no printers. Absent on
+   an older hub = off, and the row is hidden. */
+function houseUncardedFace(){
+  const ho=(S.status||{}).hostOptions||{};
+  const hub=ho.cashOutUncardedToHouse===true;
+  const ov=HOSTOPT.huc;
+  if(ov&&(ov.v===hub||Date.now()-ov.at>15000)) delete HOSTOPT.huc;
+  return HOSTOPT.huc?HOSTOPT.huc.v:hub;
+}
+async function houseUncardedToggle(btn){
+  const next=!houseUncardedFace();
+  HOSTOPT.huc={v:next,at:Date.now()}; renderSettings();
+  const ok=await settingsPost({cashOutUncardedToHouse:next},
+    "Nobody carded in: cash out to host "+(next?"goes to the House":"is off"));
+  if(ok) tickStatus(); else{delete HOSTOPT.huc; renderSettings();}
+}
 async function bankrollSet(){
   const el=$("st-bankroll"); if(!el) return;
   const dollars=Number(el.value);
@@ -5265,6 +5297,7 @@ function renderSettings(){
     // Feature-detected: an older hub omits houseBankrollMc, block hides.
     const hasHouse=ho.houseBankrollMc!==undefined;
     const allowNeg=houseNegFace();
+    const uncardedHouse=houseUncardedFace();
     const bankMc=Number(ho.houseBankrollMc)||0;
     const bankDollars=hasHouse?String(bankMc/100000):"";
     const houseHtml=!hasHouse?"":`
@@ -5286,6 +5319,15 @@ function renderSettings(){
           <button class="btn slim ${allowNeg?"":"gold"}" onclick="houseNegToggle(this)">
             <span class="bl">${allowNeg?"Turn off":"Turn on"}</span></button>
         </div>
+        ${ho.cashOutUncardedToHouse===undefined?"":`
+        <div class="acct" style="margin-top:11px">
+          <div class="an"><div class="nm">Cash out to host with nobody carded in</div>
+            <div class="kd">${uncardedHouse
+              ?"ON — the credits go to the House"
+              :"OFF — the machine prints a ticket, or locks up with no printer"}</div></div>
+          <button class="btn slim ${uncardedHouse?"":"gold"}" onclick="houseUncardedToggle(this)">
+            <span class="bl">${uncardedHouse?"Turn off":"Turn on"}</span></button>
+        </div>`}
       </div>`;
     /* Ticket header — feature-detected too: hostOptions.ticket absent on an
        older hub hides the whole subsection. Inputs prefill from the hub
