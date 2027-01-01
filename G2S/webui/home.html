@@ -1894,11 +1894,22 @@ function sasAftChip(m){
   return chip("AFT ✗ · set asset on machine","warn");          // asset_unknown
 }
 function sasCmdChip(lb){
+  /* What the last thing asked of this machine came to, IN WORDS (the
+     owner, 2027-01-01, at a chip that read "🔓 ack": "What's with the ack
+     lock icon?"). It used to show the satellite's own result word: ack,
+     sent, reset_ok, registered, completed. The answer is still the
+     machine's; only the wording is ours. Green when the machine did it,
+     amber when it did not or did not say. */
   if(!lb) return "";
-  const T=lb.type, v=String(lb.outcome||lb.result||"sent");
-  if(T==="handpay_reset") return chip("🔑 "+v, lb.ok===true?"ok":"warn");
-  if(T==="aft_register")  return chip("🎫 "+v, lb.ok===true?"ok":"warn");
-  if(T==="aft_transfer")  return chip("🪙 "+v, lb.ok===true?"ok":"warn");
+  const T=lb.type, v=String(lb.outcome||lb.result||"");
+  const say=(ok,yes,no)=>chip(ok?yes:no, ok?"ok":"warn");
+  if(T==="handpay_reset")
+    return say(lb.ok===true, "🔑 handpay reset",
+      v==="no_handpay"?"🔑 no handpay to reset":"🔑 handpay not reset");
+  if(T==="aft_register")
+    return say(lb.ok===true, "🎫 transfers set up", "🎫 transfers not set up");
+  if(T==="aft_transfer")
+    return say(lb.ok===true, "🪙 credits added", "🪙 credits not added");
   // Since v0.3.15 the satellite says ok:true only when the machine
   // acknowledged the lock or unlock, and ok:false with the reason (nack,
   // busy, silent) when it did not. An older satellite sends no ok at all:
@@ -1906,15 +1917,18 @@ function sasCmdChip(lb){
   // carries result:"error: …" (truthy!) which must render warn.
   const sentOk=s=>!!s&&!/^error/i.test(String(s));
   const lockOk=lb.ok===undefined?sentOk(lb.result):lb.ok===true;
-  if(T==="sas_disable")   return chip("🔒 "+String(lb.result||"sent"),
-                                      lockOk?"ok":"warn");
-  if(T==="sas_enable")    return chip("🔓 "+String(lb.result||"sent"),
-                                      lockOk?"ok":"warn");
-  if(T==="set_validation_id") return chip("🎟️ "+v, lb.ok===true?"ok":"warn");
+  if(T==="sas_disable")
+    return say(lockOk, "🔒 disabled", "🔒 not disabled");
+  if(T==="sas_enable")
+    return say(lockOk, "🔓 enabled", "🔓 not enabled");
+  if(T==="set_validation_id")
+    return say(lb.ok===true, "🎟️ ticket number set", "🎟️ ticket number not set");
+  if(T==="aft_set_host_cashout"||T==="aft_cashout_pull"||T==="aft_cashout")
+    return "";          // the wallet's own lines say these; no chip
   if(T==="legacy_bonus"||!T)
-    return chip("🎁 "+String(lb.result||"sent"), lb.result==="ack"?"ok":"warn");
+    return say(lb.result==="ack", "🎁 bonus sent", "🎁 bonus not sent");
   // future/unknown command types: a neutral chip, never a "bonus"
-  return chip("• "+v, lb.ok===true||lb.result==="ack"?"ok":"warn");
+  return say(lb.ok===true||lb.result==="ack", "• done", "• not done");
 }
 /* AFT register — no input, so a direct fire (not a modal): POST
    /api/sas/command, toast the queue result, and the tile's AFT chip +
