@@ -4965,7 +4965,7 @@ async function houseUncardedToggle(btn){
   const next=!houseUncardedFace();
   HOSTOPT.huc={v:next,at:Date.now()}; renderSettings();
   const ok=await settingsPost({cashOutUncardedToHouse:next},
-    "Cash-outs with nobody carded in "+(next?"go to the House":"are not taken"));
+    "Nobody carded in: cash out to host "+(next?"goes to the House":"is off"));
   if(ok) tickStatus(); else{delete HOSTOPT.huc; renderSettings();}
 }
 async function bankrollSet(){
@@ -5321,10 +5321,10 @@ function renderSettings(){
         </div>
         ${ho.cashOutUncardedToHouse===undefined?"":`
         <div class="acct" style="margin-top:11px">
-          <div class="an"><div class="nm">Cash-outs with nobody carded in</div>
+          <div class="an"><div class="nm">Cash out to host with nobody carded in</div>
             <div class="kd">${uncardedHouse
-              ?"ON — the House takes them, on machines set to cash out to the host"
-              :"OFF — the machine prints a ticket, or locks up until it is reset here"}</div></div>
+              ?"ON — the credits go to the House"
+              :"OFF — the machine prints a ticket, or locks up with no printer"}</div></div>
           <button class="btn slim ${uncardedHouse?"":"gold"}" onclick="houseUncardedToggle(this)">
             <span class="bl">${uncardedHouse?"Turn off":"Turn on"}</span></button>
         </div>`}

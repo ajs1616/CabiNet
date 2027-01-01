@@ -1941,6 +1941,10 @@ def machine_decides_cash_out():
         eng.account_store.set_pin(eng.aj, "482913")
         eng._n = 0
         eng._hist = []
+        # what the cash-out settle keeps between reports (the engine here is
+        # built without its constructor)
+        eng._aft_cashouts_settled = set()
+        eng._aft_cashout_unconfirmed = set()
         return eng
 
     def tapx(eng, uid, smib="smib-bb1", peer=PEER, comp="companion-bb1"):
@@ -2068,6 +2072,54 @@ def machine_decides_cash_out():
     check("on: the machine's CASH OUT button is armed for the House, once",
           arms(eng) == [("house", True)]
           and eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    # the first cash-out lands, and the route still stands after it (it
+    # used to be consumed like a tournament sweep's one-shot House pin:
+    # the owner switched the option off and the satellite stayed armed,
+    # and the NEXT cash-out left the machine with nowhere to land)
+    def cash_out(txn, cents=20000):
+        eng._settle_aft_cashouts([{
+            "type": "aft_cashout", "ok": True, "outcome": "completed",
+            "txnId": txn, "amountCents": cents, "accountId": "house"}], K)
+    held = []
+    eng._flag_unhomed_cashout = lambda *a, **k: held.append(a)
+    before = (eng.account_store.get("house") or {}).get(
+        "cashableMillicents", 0)
+    cash_out("CNTEST0001")
+    cash_out("CNTEST0002")
+    after = (eng.account_store.get("house") or {}).get(
+        "cashableMillicents", 0)
+    check("two cash-outs with nobody carded in both land on the House: "
+          "the route stands after the first",
+          after - before == 40000 * 1000 and held == []
+          and eng._sas_cashout_pin(K, {}) == "house", (after - before, held))
+    with eng._glass_pin_lock:                   # the pin is lost somehow
+        eng._glass_cash_out_pin.pop(K, None)
+        eng._cash_out_armed().pop(K, None)
+    n0 = len(arms(eng))
+    eng._auto_arm_cash_out(K)
+    check("a House route whose pin was lost is armed again on the next "
+          "report",
+          len(arms(eng)) == n0 + 1 and arms(eng)[-1] == ("house", True)
+          and eng._sas_cashout_pin(K, {}) == "house", arms(eng))
+    with eng._glass_pin_lock:                   # lost again, then switched off
+        eng._glass_cash_out_pin.pop(K, None)
+        eng._cash_out_armed().pop(K, None)
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "off")
+    eng._auto_arm_cash_out(K)
+    check("switched off, the satellite is disarmed even when the hub's "
+          "own pin was already gone",
+          arms(eng)[-1] == (None, False), arms(eng))
+    eng.hub_store.set_host_setting("cashout_uncarded_house", "on")
+    eng._auto_arm_cash_out(K)
+    check("and on again arms it again",
+          arms(eng)[-1] == ("house", True))
+    eng._tournament_sweep_pins = {K: {"acct": "house"}}
+    cash_out("CNTEST0003")
+    check("a tournament sweep's own House pin is still used once and "
+          "consumed",
+          K not in eng._tournament_sweep_pins, eng._tournament_sweep_pins)
+    eng._tournament_sweep_pins = {}
+    eng._auto_arm_cash_out(K)                   # the standing route returns
     tapx(eng, "A1A00001")
     check("a player who cards in takes it over from the House",
           arms(eng)[-1] == (eng.aj, True)

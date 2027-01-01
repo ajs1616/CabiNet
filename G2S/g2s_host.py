@@ -7581,6 +7581,21 @@ class G2SHost:
             tried = self._glass_cash_out_auto = {}
         return tried
 
+    def _house_route_stands(self, key):
+        """True while THIS SAS leg's cash-outs go to the House by the
+        Settings option (an arm the hub made by itself and has not undone)
+        and no tournament sweep has its own pin on it."""
+        try:
+            pins = getattr(self, "_tournament_sweep_pins", None)
+            if isinstance(pins, dict) and key in pins:
+                return False
+            owners = [m for m, sk in list(self.sas_links.items())
+                      if sk == key] + [key]
+            house = self._cash_out_house_auto()
+            return any(o in house for o in owners)
+        except Exception:  # noqa: BLE001 — unsure reads as "not standing"
+            return False
+
     def _cash_out_house_auto(self):
         """Machines the hub armed for the HOUSE by itself (nobody carded
         in, the Settings option on), so it can undo exactly those when the
@@ -7651,24 +7666,34 @@ class G2SHost:
                         .get("phase") or "idle") != "idle":
                     # the option is off (or a tournament owns the House
                     # pin): undo a House arm of OURS that still stands
+                    # ALWAYS, whatever the hub's own pin says by now:
+                    # the satellite was armed by us and stays armed until
+                    # it is told otherwise.
                     undo = False
                     with self._glass_pin_lock:
                         if egm_id in house:
                             house.discard(egm_id)
                             self._cash_out_auto_tried().pop(egm_id, None)
-                            undo = self._glass_cash_out_pin.get(egm_id) \
-                                == "house"
+                            undo = True
                     if undo:
-                        self.glass_cash_out_to_wallet(egm_id, None, False,
-                                                      auto=True)
+                        code, r = self.glass_cash_out_to_wallet(
+                            egm_id, None, False, auto=True)
                         log.info("🏦 [%s] cash-outs with nobody carded in "
-                                 "are no longer taken by the House", egm_id)
+                                 "are no longer taken by the House (%s)",
+                                 egm_id, "ok" if code == 200
+                                 else (r or {}).get("error"))
                     return
                 target = "house"
             mark = (target, (entry.get("aft") or {}).get("hostCashoutStatus"))
             with self._glass_pin_lock:
-                if self._glass_cash_out_pin.get(egm_id) == target \
-                        or self._cash_out_auto_tried().get(egm_id) == mark:
+                if self._glass_cash_out_pin.get(egm_id) == target:
+                    return
+                if target == "house" and egm_id in house:
+                    # the House route stands but the hub's pin is gone
+                    # (something else popped it): arm it again, or the
+                    # satellite answers cash-outs the hub cannot land
+                    self._cash_out_auto_tried().pop(egm_id, None)
+                if self._cash_out_auto_tried().get(egm_id) == mark:
                     return
                 self._cash_out_auto_tried()[egm_id] = mark
             tok = self.glass_sessions.peek_egm(egm_id)[0] if card else None
@@ -8270,11 +8295,18 @@ class G2SHost:
                          f", on try {tries} after {r.get('waitedSec')} s"
                          if isinstance(tries, int) and tries > 1 else "",
                          bal / 100000)
-                if acct_id == "house":
-                    # only a tournament sweep ever pins the House — this
-                    # settle IS that sweep landing, so consume its pins:
-                    # the one sanctioned House-destination cash-out is
-                    # exactly one, never a standing route.
+                if acct_id == "house" and not self._house_route_stands(key):
+                    # a tournament sweep pinned the House for this one
+                    # pull — this settle IS that sweep landing, so consume
+                    # its pins: that arm is for exactly one cash-out.
+                    # (The Settings option "cash out to host with nobody
+                    # carded in" is the other thing that pins the House,
+                    # and it is a STANDING route: _house_route_stands.
+                    # Consuming it here left the satellite armed for a
+                    # House the hub no longer pinned: switching the option
+                    # off sent no disarm, and the next cash-out left the
+                    # machine with nowhere to land. Found by the owner on
+                    # the floor, 2027-01-01.)
                     self._tournament_pin_consumed(key)
 
     def _flag_unhomed_cashout(self, machine, txn, millicents, acct_id, err,
