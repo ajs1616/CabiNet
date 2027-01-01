@@ -126,7 +126,7 @@ if "tournament_names" not in _hub_store_mod.HOST_SETTING_KEYS:
 # the MINOR bump per the repo's version rule). Surfaced in engine_meta() ->
 # /api/status ["_engine"]["version"]; bump this and add a CHANGELOG.md
 # section on every commit with a user-visible change.
-CABINET_VERSION = "0.3.34"
+CABINET_VERSION = "0.3.35"
 
 WSDL_NS = "http://www.gamingstandards.com/wsdl/g2s/v1.0"
 SCHEMA_NS = "http://www.gamingstandards.com/g2s/schemas/v1.0.3"
@@ -8611,24 +8611,35 @@ class G2SHost:
         the binding/assoc/ownership preconditions fail — never a blind
         send at a device we don't own."""
         egm_id = (comp.get("bindings") or {}).get("g2sEgmId")
+        assoc = dev = None
         if not egm_id:
-            log.info("💳 [companion:%s] fob %s (tier=%s) but no --g2s-egm "
-                     "binding — no carded session",
-                     comp.get("companionId"), uid, tier)
-            return
-        with self.assoc_lock:
-            assoc = self.associations.get(egm_id)
-        if assoc is None or assoc.comms_state != "onLine":
-            log.info("💳 [companion:%s] fob %s but %s is %s — carded "
-                     "session skipped", comp.get("companionId"), uid, egm_id,
-                     assoc.comms_state if assoc else "unknown")
-            return
-        dev = self.default_id_reader_device(assoc)
-        if dev is None:
-            log.info("💳 [companion:%s] fob %s but no owned G2S_idReader "
-                     "device on %s — carded session skipped",
-                     comp.get("companionId"), uid, egm_id)
-            return
+            # A machine with no G2S side: the session is keyed on the SAS
+            # machine this reader is bound to (is_sas_only, above).
+            egm_id = self._sas_only_key_of(comp)
+            if not egm_id:
+                log.info("💳 [companion:%s] fob %s (tier=%s) but this "
+                         "reader is at no machine — no carded session",
+                         comp.get("companionId"), uid, tier)
+                return
+            if not self.sas_only_answering(egm_id):
+                log.info("💳 [companion:%s] fob %s but %s is not "
+                         "answering — carded session skipped",
+                         comp.get("companionId"), uid, egm_id)
+                return
+        else:
+            with self.assoc_lock:
+                assoc = self.associations.get(egm_id)
+            if assoc is None or assoc.comms_state != "onLine":
+                log.info("💳 [companion:%s] fob %s but %s is %s — carded "
+                         "session skipped", comp.get("companionId"), uid,
+                         egm_id, assoc.comms_state if assoc else "unknown")
+                return
+            dev = self.default_id_reader_device(assoc)
+            if dev is None:
+                log.info("💳 [companion:%s] fob %s but no owned "
+                         "G2S_idReader device on %s — carded session "
+                         "skipped", comp.get("companionId"), uid, egm_id)
+                return
         # prefer name: the linked account's name, else the fob label, else
         # the neutral "Player" (idPreferName is what the glass greets with)
         acct_id = str(fob.get("accountId") or "").strip()
@@ -8729,6 +8740,13 @@ class G2SHost:
                 "admin": self._session_is_admin(uid, tier),
                 "sinceIso": now_iso(), "sinceTs": time.time(),
                 "deviceId": dev, "companionId": comp.get("companionId")}
+        if assoc is None:
+            # no G2S side: nothing is sent to the machine. The session is
+            # the hub's, and the satellite's screen shows it on its next
+            # poll.
+            log.info("💳 [%s] card IN — %s (uid=%s tier=%s, SAS machine)",
+                     egm_id, name, uid, tier)
+            return
         # enqueue OUTSIDE companion_lock (_enqueue takes assoc.lock)
         self.enqueue_set_id_validation(
             assoc, dev, True, id_number=uid, id_type=id_type,
@@ -8774,12 +8792,19 @@ class G2SHost:
             return {"ok": False, "error": err}
         with self.assoc_lock:
             assoc = self.associations.get(egm_id)
-        if assoc is None or assoc.comms_state != "onLine":
-            return {"ok": False, "error": "this machine is offline"}
-        dev = self.default_id_reader_device(assoc)
-        if dev is None:
-            return {"ok": False,
-                    "error": "this machine can't take a login right now"}
+        dev = None
+        if assoc is None and self.is_sas_only(egm_id):
+            # a machine with no G2S side (is_sas_only): same login, and
+            # nothing to send the machine
+            if not self.sas_only_answering(egm_id):
+                return {"ok": False, "error": "this machine is offline"}
+        else:
+            if assoc is None or assoc.comms_state != "onLine":
+                return {"ok": False, "error": "this machine is offline"}
+            dev = self.default_id_reader_device(assoc)
+            if dev is None:
+                return {"ok": False,
+                        "error": "this machine can't take a login right now"}
         acct = self.account_store.find_by_pin(pin)
         if acct is None:
             return self._pin_login_failed(egm_id, peer)
@@ -8795,8 +8820,9 @@ class G2SHost:
             return {"ok": False,
                     "error": "an admin is using this screen right now"}
         if prev and prev.get("uid") == uid:
-            assoc.glass_hidden_by_player = False
-            self._glass_follow(assoc, True)
+            if assoc is not None:
+                assoc.glass_hidden_by_player = False
+                self._glass_follow(assoc, True)
             log.info("🔢 [%s] PIN login by %s — already carded in, showing "
                      "the menu (session kept)", egm_id, name)
             return {"ok": True, "name": name, "already": True}
@@ -8814,6 +8840,11 @@ class G2SHost:
                 "admin": self._session_is_admin(uid, tier),
                 "sinceIso": now_iso(), "sinceTs": time.time(),
                 "deviceId": dev, "companionId": None, "via": "pin"}
+        if assoc is None:
+            # no G2S side (is_sas_only): nothing is sent to the machine
+            log.info("🔢 [%s] card IN — %s by PIN (uid=%s, SAS machine%s)",
+                     egm_id, name, uid, f", from {peer}" if peer else "")
+            return {"ok": True, "name": name}
         self.enqueue_set_id_validation(
             assoc, dev, True, id_number=uid, id_type="G2S_player",
             prefer_name=name, full_name=name, player_id=aid, id_class=tier)
@@ -9041,7 +9072,7 @@ class G2SHost:
         # their own locks (the no-nesting rule), like the setIdValidation
         # enqueue below.
         if had_pin is not None or pull_left:
-            leg = self.sas_links.get(egm_id)
+            leg = self.linked_leg(egm_id)
             if leg:
                 # SAS leg: the disarm is a pure HUB-SIDE flag clear — the
                 # satellite drops cashout_state["armed"]/pending and writes
@@ -9187,7 +9218,7 @@ class G2SHost:
                             "longer exists — PROACTIVE DISARM: cash-out "
                             "reverts to the ticket default (reject → "
                             "ticket)", egm_id, acct_id)
-                leg = self.sas_links.get(egm_id)
+                leg = self.linked_leg(egm_id)
                 if leg:
                     # Same command shape as the card-out disarm above: a
                     # pure hub-side flag clear on the satellite — the next
@@ -9231,9 +9262,86 @@ class G2SHost:
     # Reading stays G2S: events, meters, status, the handpay record.
 
     def linked_leg(self, assoc_or_id):
-        """The SAS leg key of a machine with a SAS link, else None."""
+        """The SAS leg key of a machine with a SAS side, else None: the leg
+        a G2S machine is linked to, or, for a machine with NO G2S side at
+        all, the machine's own key (it is its own SAS leg)."""
         egm_id = getattr(assoc_or_id, "egm_id", assoc_or_id)
-        return (getattr(self, "sas_links", None) or {}).get(egm_id)
+        leg = (getattr(self, "sas_links", None) or {}).get(egm_id)
+        if leg:
+            return leg
+        return egm_id if self.is_sas_only(egm_id) else None
+
+    # ------------------------------------------- a machine with no G2S side
+    # THE PRODUCT LAW (the owner, 2026-07-29 and again 2027-01-01: "it has
+    # always worked on sas only machines by design"): a machine that talks
+    # SAS and nothing else cards a player in through its satellite's READER
+    # and SCREEN. G2S is not required. Until v0.3.35 the code fell short of
+    # that: a card session, a PIN login and the screen's own state poll all
+    # asked for the machine's G2S record, which every machine carded into
+    # until then (an AVP, a Bluebird 2E) happened to have. A Bluebird 1 has
+    # none, and a tester's screen stayed blank (issue #46).
+    #
+    # Such a machine is known by its SAS key ("<satellite>/<address>"), the
+    # same key its Floor tile, its meters and its handpays already use. It
+    # is the machine key everywhere a G2S egmId is one: card_sessions,
+    # the screen tokens, the cash-out pin. Nothing is sent to the machine at
+    # card-in (SAS has no host card-in for it to show); the session lives on
+    # the hub and on the satellite's screen.
+
+    def is_sas_only(self, key):
+        """True for a machine the hub knows ONLY by its SAS side: a SAS
+        machine that is not the SAS leg of a G2S machine. (A linked leg is
+        never a machine of its own: its G2S machine is the one identity.)"""
+        if not isinstance(key, str) or not key:
+            return False
+        if key not in (getattr(self, "sas_machines", None) or {}):
+            return False
+        return key not in set(
+            list((getattr(self, "sas_links", None) or {}).values()))
+
+    def sas_only_answering(self, key):
+        """A machine with no G2S side is "online" for a card-in when its
+        satellite is reporting and the machine answers it: the SAS twin of
+        a G2S machine's comms_state == onLine."""
+        if not self.is_sas_only(key):
+            return False
+        with self.sas_lock:
+            entry = dict(self.sas_machines.get(key) or {})
+        if entry.get("online") is False:
+            return False
+        return time.time() - (entry.get("receivedAt") or 0) \
+            <= self.SAS_STALE_SEC
+
+    def machine_for_peer(self, peer):
+        """The machine a satellite's SCREEN is at, from the address it
+        asks from: the screen runs on the same Pi as the machine's SAS
+        connection, so the network already says which machine it is (the
+        rule a card reader on that Pi is bound by). The G2S machine when
+        that SAS leg is linked to one, else the SAS machine itself. None
+        when that address runs no SAS connection, or more than one."""
+        if not peer:
+            return None
+        legs = [k for k, e in list((getattr(self, "sas_machines", None)
+                                    or {}).items())
+                if (e or {}).get("peer") == peer]
+        if len(legs) != 1:
+            return None
+        leg = legs[0]
+        owner = next((m for m, lg in list(
+            (getattr(self, "sas_links", None) or {}).items())
+            if lg == leg), None)
+        return owner or leg
+
+    def _sas_only_key_of(self, comp):
+        """The machine a reader with no G2S machine cards players in at:
+        the SAS machine it is bound to, when that machine has no G2S side.
+        None for any other reader."""
+        b = comp.get("bindings") or {}
+        smib, addr = b.get("sasSmib"), b.get("sasAddress")
+        if not smib:
+            return None
+        key = f"{smib}/{addr}" if addr not in (None, "") else str(smib)
+        return key if self.is_sas_only(key) else None
 
     def _linked_smib(self, leg):
         with self.sas_lock:
@@ -10390,16 +10498,24 @@ class G2SHost:
         unknown egm answers ok:false at 200, never an HTTP error the
         page's poll loop would have to special-case."""
         egm_id = str(egm_id or "").strip()
+        if not egm_id:
+            # A satellite's screen that was given no machine asks as itself:
+            # it runs on the same Pi as its machine's SAS connection, so
+            # the address it asks from says which machine it is at
+            # (machine_for_peer). The answer carries that key as egmId and
+            # the page uses it from then on. (issue #46: a SAS-only machine
+            # has no G2S id to type into the screen's address.)
+            egm_id = self.machine_for_peer(peer) or ""
         with self.assoc_lock:
             assoc = self.associations.get(egm_id)
-        if assoc is None:
+        if assoc is None and not self.is_sas_only(egm_id):
             return {"ok": False, "error": "unknown egm"}
         # Best-effort peer sanity journal: one line per peer CHANGE (not per
         # 1.5s poll) saying who polls this egm's state, checkable against
         # the egmLocation the cabinet itself announced.
         if peer and self._glass_peer_seen.get(egm_id) != peer:
             self._glass_peer_seen[egm_id] = peer
-            loc = assoc.egm_location or ""
+            loc = getattr(assoc, "egm_location", None) or ""
             log.info("🪟 [%s] glass state polled by %s%s", egm_id, peer,
                      "" if peer and peer in loc
                      else f" (egmLocation={loc or 'unset'})")
@@ -10411,7 +10527,7 @@ class G2SHost:
         # setActiveContent trigger (MDX005 lesson) — see
         # _glass_poll_advance. Guarded so an advance fault can never
         # break token delivery to the page.
-        if src == "spa":
+        if src == "spa" and assoc is not None:
             # A page that didn't say which window it is on is credited to
             # the window we AIM at, not to a hardcoded 1 — otherwise the
             # residency stamp and the push disagree on a cabinet whose
@@ -10459,6 +10575,8 @@ class G2SHost:
         # renderer won't say (a CrystalCurve's Service Window is 840x292 at
         # the bottom, the AVP's is 256x1024 at the left; live-hit 2026-09-12).
         try:
+            if assoc is None:           # no G2S side: no cabinet window
+                raise LookupError("no mediaDisplay")
             with assoc.lock:
                 prof = dict(((assoc.media.get(str(dev or "")) or {})
                              .get("mediaDisplayProfile")) or {})
@@ -10908,7 +11026,7 @@ class G2SHost:
         suggest["since"] = prev[2]
         return suggest
 
-    def _machine_credits_mc(self, assoc):
+    def _machine_credits_mc(self, assoc, egm_id=None):
         """The credit on the cabinet, all types together (millicents): what
         the machine's own credit meter shows the player. 0 when
         unmetered/disconnected. Never raises (best-effort read).
@@ -10925,12 +11043,13 @@ class G2SHost:
         G2S meter only when there is no SAS leg or it can't answer (plain G2S
         cabinet / dark / parked / no 0x1A), and then to the total of its
         three credit meters (_g2s_credit_buckets_mc)."""
-        if assoc is None:
+        if assoc is None and not egm_id:
             return 0
-        # 1) SAS leg = credit authority for a linked cabinet (live 0x1A×denom).
+        # 1) SAS leg = credit authority for a linked cabinet (live 0x1A×denom),
+        # and the only meter of a machine with no G2S side (egm_id, no assoc).
         try:
-            egm_id = getattr(assoc, "egm_id", None)
-            leg = self.sas_links.get(egm_id) if egm_id else None
+            egm_id = getattr(assoc, "egm_id", None) or egm_id
+            leg = self.linked_leg(egm_id) if egm_id else None
             if leg:
                 with self.sas_lock:
                     entry = dict(self.sas_machines.get(leg) or {})
@@ -10951,6 +11070,8 @@ class G2SHost:
         # 2) Plain G2S cabinet (or SAS leg dark): the G2S_cabinet meter
         # fold, all three credit types (§5.9: "The credit meter displayed
         # to the player is the total of the three types of credits").
+        if assoc is None:
+            return 0
         return sum(self._g2s_credit_buckets_mc(assoc))
 
     #: The cabinet's three credit meters (§5.9, Table 5.37), in the order
@@ -10997,7 +11118,7 @@ class G2SHost:
         armed-cash-out flag. canFund is True only with a linked player
         wallet. Every field best-effort."""
         out = {"ok": True, "view": "cashout", "egmId": egm_id,
-               "machineCreditsMc": self._machine_credits_mc(assoc),
+               "machineCreditsMc": self._machine_credits_mc(assoc, egm_id),
                "walletMc": None, "walletCredits": None, "canFund": False,
                "cashOutToWat": False,
                # MY WALLET's three preset amounts (the owner's own, from
@@ -11051,7 +11172,7 @@ class G2SHost:
                 and note.get("acct") in (None, aid):
             out["cashOutError"] = note["msg"]
         try:
-            if (getattr(self, "sas_links", None) or {}).get(egm_id):
+            if self.linked_leg(egm_id):
                 who = self._cash_out_armed().get(egm_id)
                 out["cashOutToWat"] = bool(
                     who and self._glass_cash_out_pin.get(egm_id) == who)
@@ -11263,7 +11384,7 @@ class G2SHost:
             out.update(walletMc=mc, wallet=f"{sym}{mc / 100000:,.2f}",
                        freePlayMc=non, freePlay=f"{sym}{non / 100000:,.2f}",
                        hasPin=bool(acct.get("hasPin")))
-        machine = int(self._machine_credits_mc(assoc) or 0)
+        machine = int(self._machine_credits_mc(assoc, egm_id) or 0)
         out.update(machineMc=machine,
                    machine=f"{sym}{machine / 100000:,.2f}",
                    handpay=self._glass_service_handpay(egm_id, assoc),
@@ -12160,7 +12281,7 @@ class G2SHost:
                                   f"{money_symbol()}{cents / 100:.2f} push"}
         # SAS-linked leg = the meter/money authority while linked (the
         # sendCredits `sm` branch): route the push there in CENTS.
-        leg = self.sas_links.get(egm_id)
+        leg = self.linked_leg(egm_id)
         if leg:
             with self.sas_lock:
                 entry = self.sas_machines.get(leg) or {}
@@ -12276,7 +12397,7 @@ class G2SHost:
             return None
 
         # BB2 / SAS-linked cabinet: the AFT host-cashout arm.
-        leg = self.sas_links.get(egm_id)
+        leg = self.linked_leg(egm_id)
         if leg:
             with self.sas_lock:
                 entry = self.sas_machines.get(leg) or {}
@@ -12375,7 +12496,7 @@ class G2SHost:
         arm+button via cashOutToWallet) — this refuses on them. The credit is
         ASYNC: the reply says pending; the wallet updates when the completion
         settles. Returns (httpStatus, dict)."""
-        leg = self.sas_links.get(egm_id)
+        leg = self.linked_leg(egm_id)
         if not leg:
             return 400, {"ok": False, "egmId": egm_id, "path": "g2s",
                          "error": "instant cash-out to wallet isn't available "
@@ -28120,6 +28241,21 @@ class G2SRequestHandler(BaseHTTPRequestHandler):
             if routed is not None:
                 return self._send(routed[0], json.dumps(routed[1]),
                                   "application/json", soap=False)
+        # A machine with no G2S side (is_sas_only) has no association to
+        # send a G2S command to, but its card session is the hub's own: the
+        # Floor tile's "log out <name>" ends it like any other.
+        if action == "cardOut" and egm_id and engine.is_sas_only(egm_id):
+            sess = engine._glass_card_out(egm_id)
+            if sess is None:
+                out = {"ok": False, "action": action, "egmId": egm_id,
+                       "error": "no active card session"}
+            else:
+                log.info("💳 [%s] card OUT — %s (explicit logout via "
+                         "/api/command)", egm_id, sess.get("name"))
+                out = {"ok": True, "action": action, "egmId": egm_id,
+                       "name": sess.get("name"), "uid": sess.get("uid")}
+            return self._send(200, json.dumps(out), "application/json",
+                              soap=False)
         with engine.assoc_lock:
             egms = list(engine.associations)
             if egm_id:

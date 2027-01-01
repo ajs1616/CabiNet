@@ -360,6 +360,10 @@ def main():
         GLASS_FUND_RESERVE_TTL = 30
         glass_wallet_fund = G.G2SHost.glass_wallet_fund
         _glass_fund_reserved_mc = G.G2SHost._glass_fund_reserved_mc
+        # the SAS side of a machine: its link, or itself when it has no
+        # G2S side (v0.3.35)
+        linked_leg = G.G2SHost.linked_leg
+        is_sas_only = G.G2SHost.is_sas_only
 
         def __init__(self):
             import itertools, threading
@@ -519,6 +523,7 @@ def main():
         CASH_OUT_PULL_OPEN_SEC = G.G2SHost.CASH_OUT_PULL_OPEN_SEC
         CASH_OUT_ERROR_SEC = G.G2SHost.CASH_OUT_ERROR_SEC
         linked_leg = G.G2SHost.linked_leg
+        is_sas_only = G.G2SHost.is_sas_only
         _cash_out_pulls = G.G2SHost._cash_out_pulls
         _cash_out_pull_waiting = G.G2SHost._cash_out_pull_waiting
         _cash_out_note = G.G2SHost._cash_out_note
@@ -526,7 +531,7 @@ def main():
         def _session_account(self, uid):
             return None, None
 
-        def _machine_credits_mc(self, assoc):
+        def _machine_credits_mc(self, assoc, egm_id=None):
             return 0
 
         def shows_on(self):

@@ -17,6 +17,15 @@ whole casino *experience*, at home, for friends.
 
 ### 📦 [New install](deploy/DEPLOY.md#host-install)  ·  ⬆️ [**Updating an existing hub**](deploy/DEPLOY.md#updating)  ·  🛠 [Something broken?](deploy/DEPLOY.md#when-something-breaks--grab-a-support-bundle)
 
+## G2S and SAS each stand alone
+
+A machine that talks only SAS gets everything SAS can carry, and a machine that
+talks only G2S gets everything G2S can carry: card-in, wallet, cash-out to
+wallet, handpays, tickets, the admin menus. Neither needs the other to be there.
+A machine with both gets the extras that come from having both. This is a design
+rule: anything that works on one kind of machine only because the other protocol
+happens to be connected is a bug.
+
 ## What works today (live-proven on real iron)
 
 - **Direct G2S over Ethernet** — the host is the DHCP server and hands each

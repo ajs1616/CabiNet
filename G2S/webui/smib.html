@@ -6,7 +6,9 @@
      The WMS BB2E cannot be host-skinned on its own glass, so the FULL Funcino
      player experience lives HERE: a 1024x600 landscape HDMI panel on the
      cabinet's Zero 2 W SMIB, rendered by a local kiosk browser pointed at
-     http://<hub>:8081/webui/smib.html?egm=<egmId>. Same player flows and
+     http://<hub>:8081/webui/smib.html (the hub finds the machine from
+     the address the screen asks from; ?egm=<egmId> names one outright
+     for a screen that is not on its machine's own Pi). Same player flows and
      same server contracts as webui/glass.html (the IGT on-glass SPA — the
      behavioral spec for this page); only the PRESENTATION is re-laid for
      landscape. This panel has room the narrow glass does not, so the
@@ -3160,10 +3162,13 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
 
   // ---- boot -----------------------------------------------------------------
   show('attract');
-  // No machine identity in our URL -> this panel was never provisioned.
-  // A guest surface never explains URL anatomy — which query the kiosk
-  // should carry is the hub console's business, not a player's (2026-08-17).
-  if (!egmId) { note('This screen isn’t set up yet.'); }
+  // No machine identity in our URL: the hub works out which machine this
+  // screen is at from the address it asks from (the screen runs on the Pi
+  // that holds the machine's SAS connection) and says so in its first
+  // answer (s.egmId, adopted in renderState). A machine with no G2S side
+  // has no id anyone could have typed here (issue #46). Until that answer:
+  // a line that a good state clears like any other hub note.
+  if (!egmId) { note('Finding this machine…'); hubNote = true; }
   poll();
 })();
 </script>

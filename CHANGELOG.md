@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.3.35
+- **A machine with no G2S cards a player in.** By design a machine that
+  talks only SAS gets its player side from its satellite's card reader
+  and screen. The hub fell short of that: a card session, a PIN login
+  and the screen's own check all asked for the machine's G2S record, so
+  on a machine with no G2S side at all (a Bluebird 1, an NXT2 Bluebird
+  2, an A560) a tapped card opened nothing and the screen stayed blank
+  (issue #46). Such a machine is now a machine in its own right, under
+  the same key as its Floor tile: tap in, tap out, switch cards, PIN
+  login, MY WALLET, ADD CREDITS, CASH OUT TO WALLET, the TO WALLET
+  switch, an admin's tap-over, the HANDPAY screen and the Floor tile's
+  log-out badge all work there. Nothing is sent to the machine at
+  card-in; the session is the hub's. A machine with G2S, with or
+  without a SAS side, behaves as before.
+- **A satellite's screen needs no machine id.** It runs on the Pi that
+  holds the machine's SAS connection, so the hub tells it which machine
+  it is at from the address it asks from. `deploy/cabinet-smibui.service`
+  ships with no `?egm=`; an existing one that names its machine keeps
+  working.
+- **The screen draws on a Pi 4 and Pi 5.** On those boards the browser
+  loaded the page and drew nothing: a black screen with a blinking
+  cursor. The unit now picks the drawing mode by board, and the setup
+  guide installs `libgles2` beside `cog`. To fix an existing screen:
+  `sudo apt-get install -y libgles2`, copy the new
+  `deploy/cabinet-smibui.service` over yours and restart it.
+- **G2S and SAS each stand alone.** Written into the README as the rule
+  it has always been: neither protocol may need the other to be there.
+
 ## v0.3.34
 - **A machine that cannot print can be reset from the hub.** A cash-out
   a machine cannot pay (no printer, or one that is not working) locks

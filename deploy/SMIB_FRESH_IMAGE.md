@@ -211,6 +211,13 @@ Companion is a dumb tap→POST satellite by design.
 
 ## 3c. SMIB player screen — the player glass on an HDMI panel
 
+**This is how a machine with no G2S cards a player in.** A machine that talks SAS
+and nothing else (a Bluebird 1, an NXT2 Bluebird 2, an A560, most of what collectors
+own) gets the whole player side from its satellite's card reader (§3b) and this
+screen: wallet, ADD CREDITS, CASH OUT TO WALLET, the TO WALLET switch, LOG OUT,
+PIN login and the admin menus. G2S is not needed for any of it. (Until v0.3.35
+the hub asked for the machine's G2S record and such a screen stayed blank.)
+
 For a SMIB whose cabinet **can't be host-skinned on its own glass** — the WMS BB2E
 (Flash-7/CGC, CLOSED 07-10) is the reference case — the full player-glass UI
 (attract "TAP YOUR FOB" → carded player screen: wallet, CASH OUT, LOG OUT; an
@@ -232,8 +239,13 @@ straight to the vc4 KMS CRTC via GBM/EGL — the lightest option (~68–75MB cog
 ~87MB whole tree). One line pulls the whole closure:
 
 ```bash
-sudo apt-get install -y cog
+sudo apt-get install -y cog libgles2
 ```
+
+`libgles2` is what the browser draws with on a **Pi 4 or Pi 5**. Without it, or
+without the drawing mode the unit picks for those boards, the page loads and
+nothing is drawn: a black screen with a blinking cursor in the corner. A Pi Zero
+2 W or Pi 3 does not need it and is not harmed by it.
 
 (armhf / trixie build; transitively pulls `libwpewebkit-2.0-1`,
 `libwpebackend-fdo-1.0-1`, `libwpe-1.0-1`, `libinput10`, `libegl1`, `libgbm1`,
@@ -242,12 +254,17 @@ seatd/libseat/cage/chromium** — cog-drm needs none of them.
 
 **Install the unit** (`deploy/cabinet-smibui.service`):
 
-1. Edit `Environment=SMIB_URL=` for THIS cabinet — the hub URL + the machine's
-   egmId in the `?egm=` param, colons `%`-encoded (`%3A`) and each `%` **doubled**
-   to `%%` (systemd specifier escaping — a single `%3A` is dropped as an "Invalid
-   slot"; the shipped file carries the placeholder
-   `WMS_00%%3A11%%3A22%%3A33%%3A44%%3A55` — swap in YOUR machine's id).
-   Moving a SMIB to another cabinet is this one line.
+1. **Nothing to edit for the machine.** The screen runs on the Pi that holds the
+   machine's SAS connection, so the hub knows which machine it is at from the
+   address it asks from — the same rule that binds a card reader on that Pi.
+   There is no machine id to look up or type, with or without G2S. Check only
+   that `Environment=SMIB_URL=` points at your hub (`192.168.50.2:8081` on a
+   standard install).
+   *Only if the screen is NOT on its machine's own Pi:* add `?egm=<key>` to that
+   URL — a G2S machine's egmId with its colons `%`-encoded (`%3A`), or a SAS
+   machine's key, which is its satellite's id, a slash and its SAS address,
+   the slash `%`-encoded (`smib-abc123%2F1`) — and **double** each `%` to `%%`
+   (systemd drops a single `%3A` as an "Invalid slot").
 2. Copy + enable:
    ```bash
    sudo cp ~/CabiNet/deploy/cabinet-smibui.service /etc/systemd/system/
@@ -259,7 +276,8 @@ seatd/libseat/cage/chromium** — cog-drm needs none of them.
    ```bash
    systemctl is-active cabinet-smibui                                     # active
    curl -s -o /dev/null -w '%{http_code}\n' \
-     "http://192.168.50.2:8081/webui/smib.html?egm=<egmId>"                # 200
+     "http://192.168.50.2:8081/webui/smib.html"                            # 200
+   curl -s "http://192.168.50.2:8081/api/glass/state"      # "ok": true, "egmId": your machine
    ```
 
 **Cursor / blanking — nothing to do.** cog-drm draws no pointer (there is no
