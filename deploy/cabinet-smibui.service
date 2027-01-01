@@ -40,10 +40,23 @@ WorkingDirectory=/root
 # RELATIVE url, so it inherits THIS origin -- on Wi-Fi that surfaced as
 # intermittent wallet-transfer HTTP 400s. Moved to wired 2026-07-13 to match
 # cabinet-sas. (Relocating the hub again = one-line change here + restart.)
-# The ?egm= value is the BB2's egmId with its colons %-encoded (%3A). Each % is
-# DOUBLED to %% so systemd's specifier expander passes a literal % through
-# (Environment values undergo %-specifier expansion; %%3A -> %3A on the wire).
-Environment=SMIB_URL=http://192.168.50.2:8081/webui/smib.html?egm=WMS_00%%3A11%%3A22%%3A33%%3A44%%3A55
+# NO MACHINE ID IS NEEDED (v0.3.35). The hub works out which machine this
+# screen is at from the address it asks from: the screen runs on the same Pi
+# as the machine's SAS connection. That holds for a machine with no G2S side
+# at all, which has no id to put here (issue #46).
+# Only a screen that is NOT on its machine's own Pi names the machine, with
+# ?egm=<the machine's key> added: a G2S egmId, its colons %-encoded (%3A), or
+# a SAS machine's key with its slash %-encoded (smib-abc123%2F1). Each % is
+# then DOUBLED to %% so systemd's specifier expander passes a literal %
+# through (%%3A -> %3A on the wire).
+Environment=SMIB_URL=http://192.168.50.2:8081/webui/smib.html
+# How the browser puts its picture on the display. Left empty, the board
+# decides: a Pi 4 or Pi 5 needs "gles" (with the default the page loads and
+# NOTHING is drawn: a black screen with a blinking cursor; seen on a Pi 4,
+# 2026-11-25, and reported in issue #46), a Pi Zero 2 W or Pi 3 runs the
+# default. Set "gles" or "modeset" here to choose for yourself. "gles" needs
+# the package libgles2 (sudo apt-get install -y libgles2).
+Environment=COG_RENDERER=
 # Belt-and-braces DRM platform selection (the -P drm flag below already does it).
 Environment=COG_PLATFORM=drm
 
@@ -63,7 +76,7 @@ StandardError=journal
 # Pull tty1 to the foreground so cog grabs DRM master on an ACTIVE VT (there is
 # no logind seat here to arbitrate one). Runs as root (the whole unit does).
 ExecStartPre=/usr/bin/chvt 1
-ExecStart=/usr/bin/cog -P drm ${SMIB_URL}
+ExecStart=/bin/sh -c 'r="$${COG_RENDERER:-}"; if [ -z "$$r" ] && grep -a -q -e "Pi 4" -e "Pi 5" -e "Module 4" -e "Module 5" /proc/device-tree/model 2>/dev/null; then r=gles; fi; exec /usr/bin/cog -P drm $${r:+-O renderer=$$r} "$$SMIB_URL"'
 Restart=always
 RestartSec=5
 

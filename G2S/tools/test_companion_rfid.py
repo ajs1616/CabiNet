@@ -1748,6 +1748,167 @@ def admin_menu_service():
           and len(q) == 1 and q[0].get("type") == "handpay_reset", (st, r, q))
 
 
+def sas_only_machine():
+    """A machine with no G2S side at all (a Bluebird 1, an A560): by design
+    it cards a player in through its satellite's reader and screen. Until
+    v0.3.35 a tap there opened no session and the screen answered "unknown
+    egm" (issue #46): the session code asked for the machine's G2S record.
+    G2S and SAS each stand alone (the owner, 2027-01-01)."""
+    print("— a machine with no G2S side: card-in by reader and screen")
+    import threading as _th
+    import itertools as _it
+    K, PEER = "smib-bb1/1", "192.168.50.104"
+    eng = menu_engine("M_G2S")                  # one plain G2S machine beside it
+    for attr, val in (("_glass_fund_lock", _th.Lock()),
+                      ("_glass_fund_reserves", []),
+                      ("_fob_seq", _it.count(1))):
+        if not hasattr(eng, attr):
+            setattr(eng, attr, val)
+    eng.sas_machines[K] = {
+        "smibId": "smib-bb1", "address": "1", "online": True,
+        "receivedAt": time.time(), "peer": PEER, "meters": {"0x1A": 500},
+        "aft": {"hostCashoutStatus": 3}}
+    aj = player(eng, "AJ", "A1A00001", cents=10000)
+    sam = player(eng, "Sam", "51A00001", cents=5000)
+    player(eng, "Dana", "DA4A0001", admin=True)
+    eng.account_store.set_pin(aj, "482913")
+    n = [0]
+
+    def tapx(uid, smib="smib-bb1", peer=PEER, comp="companion-bb1"):
+        n[0] += 1
+        return report(eng, taps=[tap(n[0], uid=uid)], comp=comp, g2s=None,
+                      smib=smib, peer=peer)
+
+    def queued():
+        return [(c.get("type"), c.get("accountId"), c.get("enable"))
+                for c in (eng.sas_commands.get("smib-bb1") or [])]
+
+    check("it is a machine of its own, and its own SAS leg",
+          eng.is_sas_only(K) and eng.linked_leg(K) == K
+          and not eng.is_sas_only("M_G2S") and eng.linked_leg("M_G2S") is None
+          and not eng.is_sas_only("nope/1") and not eng.is_sas_only(None))
+    check("before anyone cards in the screen knows the machine and shows "
+          "attract",
+          (lambda s: s.get("ok") is True and s.get("egmId") == K
+           and s.get("carded") is False)(eng.glass_state(K, peer=PEER)))
+    st = eng.glass_state("", peer=PEER)
+    check("a screen given no machine id is told its machine from the "
+          "address it asks from",
+          st.get("ok") is True and st.get("egmId") == K, st)
+    check("a screen at an address with no SAS connection is not guessed at",
+          eng.glass_state("", peer="192.168.50.250") ==
+          {"ok": False, "error": "unknown egm"})
+    check("an unknown key is still unknown",
+          eng.glass_state("smib-nope/1", peer=PEER).get("ok") is False)
+
+    tapx("A1A00001")
+    sess = dict(eng.card_sessions.get(K) or {})
+    check("a player card at its reader opens a session on the machine",
+          sess.get("name") == "AJ" and sess.get("accountId") == aj
+          and sess.get("tier") == "player" and sess.get("deviceId") is None,
+          sess)
+    check("the plain G2S machine beside it is not touched",
+          "M_G2S" not in eng.card_sessions and not eng.sent, eng.sent)
+    st = eng.glass_state(K, peer=PEER)
+    tok = st.get("sess")
+    check("its screen shows the player and their wallet",
+          st.get("carded") is True and st.get("name") == "AJ"
+          and st.get("credits") == "$100.00" and bool(tok), st)
+    check("the Floor's card badge has it under the machine's key",
+          (eng.card_sessions_snapshot().get(K) or {}).get("name") == "AJ")
+    code, view = eng.glass_data(tok, "cashout")
+    check("MY WALLET reads the machine's credits off its SAS meter",
+          code == 200 and view.get("machineCreditsMc") == 500000
+          and view.get("walletMc") == 10000000 and view.get("canFund") is True,
+          view)
+    code, r = act(eng, tok, "walletFund", cents=2000)
+    check("ADD CREDITS goes to the machine over SAS, from the player's "
+          "wallet",
+          code == 200 and r.get("ok") is True and r.get("path") == "sas"
+          and queued()[-1] == ("aft_transfer", aj, None), (code, r, queued()))
+    code, r = act(eng, tok, "cashOutToWallet", enable=True)
+    check("the TO WALLET switch arms the machine's cash-out for that wallet",
+          code == 200 and r.get("cashOutToWat") is True
+          and queued()[-1] == ("aft_set_host_cashout", aj, True)
+          and eng._sas_cashout_pin(K, {}) == aj, (code, r, queued()))
+    check("and the cash-out view says it is on",
+          eng.glass_data(tok, "cashout")[1].get("cashOutToWat") is True)
+    code, r = act(eng, tok, "cashOutNow")
+    check("CASH OUT TO WALLET pulls the machine's credits now",
+          code == 200 and r.get("pending") is True
+          and queued()[-1][0] == "aft_cashout_pull", (code, r))
+
+    tapx("DA4A0001")                            # an admin taps over the player
+    st = eng.glass_state(K, peer=PEER)
+    check("an admin card over a carded player is a tap-over, not a logout",
+          st.get("overlay") is True and st.get("supervising") == "AJ"
+          and (eng.card_sessions.get(K) or {}).get("name") == "AJ"
+          and (st.get("service") or {}).get("machine") == "$5.00", st)
+    tapx("DA4A0001")                            # and leaves
+    st = eng.glass_state(K, peer=PEER)
+    tok = st.get("sess")
+    check("the player's screen comes back when the admin taps again",
+          st.get("carded") is True and st.get("name") == "AJ"
+          and not st.get("overlay"))
+
+    tapx("51A00001")                            # another player sits down
+    check("a different card switches players, and the first one's cash-out "
+          "is disarmed",
+          (eng.card_sessions.get(K) or {}).get("name") == "Sam"
+          and ("aft_set_host_cashout", None, False) in queued()
+          and eng._sas_cashout_pin(K, {}) is None, queued())
+    tapx("51A00001")
+    check("the same card again cards out", K not in eng.card_sessions)
+    check("and the screen is back at attract",
+          eng.glass_state(K, peer=PEER).get("carded") is False)
+
+    r = eng.pin_login(K, "482913")
+    check("a PIN on its screen logs in like a card",
+          r.get("ok") is True
+          and (eng.card_sessions.get(K) or {}).get("via") == "pin"
+          and (eng.card_sessions.get(K) or {}).get("accountId") == aj, r)
+    tok = eng.glass_state(K, peer=PEER).get("sess")
+    code, r = act(eng, tok, "logout")
+    check("LOG OUT on the screen ends it",
+          code == 200 and r.get("ok") is True and K not in eng.card_sessions,
+          (code, r))
+
+    eng.sas_machines[K]["online"] = False
+    tapx("A1A00001")
+    check("a machine that is not answering takes no card-in",
+          K not in eng.card_sessions)
+    check("nor a PIN",
+          eng.pin_login(K, "482913").get("error") == "this machine is offline")
+    eng.sas_machines[K]["online"] = True
+
+    # a SAS leg that belongs to a G2S machine is never a machine of its own
+    eng.sas_machines["smib-dual/1"] = {
+        "smibId": "smib-dual", "address": "1", "online": True,
+        "receivedAt": time.time(), "peer": "192.168.50.102",
+        "meters": {"0x1A": 100}}
+    eng.sas_links["M_G2S"] = "smib-dual/1"
+    check("the SAS side of a machine that also has G2S is not a second "
+          "machine",
+          not eng.is_sas_only("smib-dual/1")
+          and eng.linked_leg("M_G2S") == "smib-dual/1"
+          and eng.glass_state("smib-dual/1").get("ok") is False)
+    check("its screen is told the G2S machine",
+          eng.machine_for_peer("192.168.50.102") == "M_G2S"
+          and eng.glass_state("", peer="192.168.50.102").get("egmId")
+          == "M_G2S")
+    tapx("A1A00001", smib=None, peer="192.168.50.102", comp="companion-dual")
+    check("and a card at its reader opens the session on that machine, "
+          "as before (one session, never one under its SAS side)",
+          (eng.card_sessions.get("M_G2S") or {}).get("name") == "AJ"
+          and "smib-dual/1" not in eng.card_sessions,
+          list(eng.card_sessions))
+    eng.sas_machines["smib-twin/2"] = dict(eng.sas_machines[K],
+                                           address="2")
+    check("two SAS machines behind one address: the screen is not guessed",
+          eng.machine_for_peer(PEER) is None
+          and eng.glass_state("", peer=PEER).get("ok") is False)
+
+
 def admin_menu_money():
     print("— adding and taking back: one path, booked once")
     eng = menu_engine("M1", "M2")
@@ -4320,6 +4481,11 @@ def main():
     check("smib.html polls /api/glass/state and watches s.smibStamp",
           "'/api/glass/state?egm='" in smib_page and
           "s.smibStamp !== lastSmibStamp" in smib_page)
+    check("smib.html fits itself to a panel that is not 1024x600, and asks "
+          "for its machine when it was given none",
+          "function fitScreen()" in smib_page
+          and "addEventListener('resize', fitScreen" in smib_page
+          and "Finding this machine" in smib_page)
     check("glass_state carries smibStamp = smib.html's own mtime",
           gst.get("smibStamp") == int(os.path.getmtime(
               os.path.join(G2S_DIR, "webui", "smib.html"))) and
@@ -4336,6 +4502,7 @@ def main():
     devices_fold()
     glass_window_picker()
     admin_menus()
+    sas_only_machine()
 
     print(f"\nRESULT: {_p} passed, {_f} failed")
     return 1 if _f else 0
