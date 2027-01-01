@@ -4481,6 +4481,11 @@ def main():
     check("smib.html polls /api/glass/state and watches s.smibStamp",
           "'/api/glass/state?egm='" in smib_page and
           "s.smibStamp !== lastSmibStamp" in smib_page)
+    check("smib.html fits itself to a panel that is not 1024x600, and asks "
+          "for its machine when it was given none",
+          "function fitScreen()" in smib_page
+          and "addEventListener('resize', fitScreen" in smib_page
+          and "Finding this machine" in smib_page)
     check("glass_state carries smibStamp = smib.html's own mtime",
           gst.get("smibStamp") == int(os.path.getmtime(
               os.path.join(G2S_DIR, "webui", "smib.html"))) and

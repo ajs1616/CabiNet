@@ -25,6 +25,10 @@
   guide installs `libgles2` beside `cog`. To fix an existing screen:
   `sudo apt-get install -y libgles2`, copy the new
   `deploy/cabinet-smibui.service` over yours and restart it.
+- **The screen fits any panel.** The player screen is drawn for
+  1024x600. On a panel of another size it was shown 1:1 from the corner:
+  cut off on an 800x480 panel, a corner of a larger one. It now scales
+  itself to fit and centres. A 1024x600 panel is untouched.
 - **G2S and SAS each stand alone.** Written into the README as the rule
   it has always been: neither protocol may need the other to be there.
 

@@ -3160,6 +3160,35 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
   $('lo-yes').onclick  = doLogout;
   $('lo-no').onclick   = function () { show(home()); };
 
+  // ---- fit the page to the panel ---------------------------------------------
+  // The page is drawn for 1024x600 (1280x400 in the strip lane). A panel of
+  // any other size used to show it 1:1 from its top-left corner: cut off on
+  // a smaller one (an 800x480 panel lost the right-hand buttons), a corner
+  // of a larger one. The whole page is scaled to the largest size that fits
+  // and centred. A panel that is exactly the drawn size is left untouched.
+  function fitScreen() {
+    var strip = isStrip(), W = strip ? 1280 : 1024, H = strip ? 400 : 600;
+    var vw = window.innerWidth || W, vh = window.innerHeight || H;
+    var s = Math.min(vw / W, vh / H);
+    var b = document.body, h = document.documentElement, t;
+    if (!(s > 0) || Math.abs(s - 1) < 0.005) {
+      t = ''; h.style.width = ''; h.style.height = '';
+      b.style.position = ''; b.style.left = ''; b.style.top = '';
+    } else {
+      t = 'scale(' + s + ')';
+      h.style.width = vw + 'px'; h.style.height = vh + 'px';
+      b.style.position = 'absolute';
+      b.style.left = Math.round((vw - W * s) / 2) + 'px';
+      b.style.top = Math.round((vh - H * s) / 2) + 'px';
+      b.style.webkitTransformOrigin = '0 0'; b.style.transformOrigin = '0 0';
+    }
+    b.style.webkitTransform = t; b.style.transform = t;
+  }
+  fitScreen();
+  if (window.addEventListener) {
+    window.addEventListener('resize', fitScreen, false);
+  }
+
   // ---- boot -----------------------------------------------------------------
   show('attract');
   // No machine identity in our URL: the hub works out which machine this
