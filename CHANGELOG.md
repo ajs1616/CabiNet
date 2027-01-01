@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.34
+- **A machine that cannot print can be reset from the hub.** A cash-out
+  a machine cannot pay (no printer, or one that is not working) locks
+  it up on a handpay it will not put
+  back on its credit meter. The hub's reset asked for the credit meter
+  first, took the machine's answer for "no handpay", never sent the
+  reset and dropped the handpay from the Floor, with the machine still
+  locked. It now resets the handpay the standard way when the machine
+  does not offer the credit meter, and books the amount as paid: to the
+  wallet of whoever is carded in, the House when nobody is. A win the
+  machine will put on its meter still goes there. Found on a WMS
+  Bluebird 1; the same path serves a win too large for the meter.
+- **The reset button says where the money goes.** For such a handpay
+  the Floor banner reads CASH OUT · HANDPAY and the button "Reset
+  Handpay · pays it to the carded-in wallet (House if nobody's
+  carded)", and the result line no longer says the win is on the credit
+  meter. The SMIB's HANDPAY card reads TAP TO PAY TO WALLET and the
+  confirm texts on the SMIB and glass screens say the same.
+- **WMS Bluebird 1 on SAS.** A five-reel Bluebird 1 ran on a Pi 4
+  satellite: polls, meters, credits sent from the hub, hard cash-out to
+  host, the reset above and a printed ticket recorded on the hub. See COMPATIBILITY.md for what was and was
+  not tried.
+- Update the hub and every satellite together (Settings ▸ Updates does
+  both).
+
 ## v0.3.33
 - **Wi-Fi in Settings.** A new card puts the hub on your house Wi-Fi so
   a phone on the couch can open these pages: the networks the hub can

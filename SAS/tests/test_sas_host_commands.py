@@ -37,6 +37,7 @@ from core.sas_handpay_reset import (
     CMD_SET_HANDPAY_RESET_METHOD, CMD_REMOTE_HANDPAY_RESET,
     RESET_METHOD_CREDIT_METER, RESET_METHOD_STANDARD,
     METHOD_ACK_ENABLED, METHOD_ACK_NO_HANDPAY, RESET_CODE_OK,
+    RESET_CODE_NO_HANDPAY,
     RESET_CODE_UNABLE, HANDPAY_RESET_EXCEPTION,
 )
 from core.sas_protocol import sas_crc
@@ -133,8 +134,9 @@ class ScriptedResetMachine:
             self.method = frame[2]
             return _resp(self.address, cmd, METHOD_ACK_ENABLED)
         if cmd == CMD_REMOTE_HANDPAY_RESET:
-            if (not self.in_handpay
-                    or self.method != RESET_METHOD_CREDIT_METER):
+            if not self.in_handpay:            # Table 7.9b code 02
+                return _resp(self.address, cmd, RESET_CODE_NO_HANDPAY)
+            if self.method != RESET_METHOD_CREDIT_METER:
                 return _resp(self.address, cmd, RESET_CODE_UNABLE)
             self.in_handpay = False
             self.fifo.append(HANDPAY_RESET_EXCEPTION)
@@ -280,7 +282,10 @@ class TestHandpayResetCommand:
                  if len(f) > 1 and f[1] == CMD_SET_HANDPAY_RESET_METHOD]
         step2 = [i for i, f in enumerate(frames)
                  if len(f) > 1 and f[1] == CMD_REMOTE_HANDPAY_RESET]
-        assert len(step2) == 1                 # boom + idle never reset
+        # the acked attempt, and the idle one: with no handpay the
+        # machine's "no" is taken from the reset itself (Table 7.9b code
+        # 02), not from A8. The blown-up attempt never reaches 94.
+        assert len(step2) == 2
         assert step1 and step1[0] < step2[0]
 
     def test_exception_is_ok_false_not_a_dead_poll_loop(self):

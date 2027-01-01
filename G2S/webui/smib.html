@@ -3015,12 +3015,13 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
     r = hpRows[parseInt(t.getAttribute('data-i'), 10)];
     if (!r || r.canClear !== true || hpIsSent(r.key)) { return; }
     who = (r.machine || 'this machine') + (r.player ? ' · ' + r.player : '');
-    // too big for the credit meter: the hub pays it by hand instead, to the
+    // the machine will not put it on its credit meter (too big for it, or
+    // a cash-out it could not pay): the hub pays it by hand instead, to the
     // wallet of whoever is carded in there (the House when nobody is)
     if (r.toCredits === false) {
       askConfirm('PAY HANDPAY TO WALLET?',
         (hpAmount(r) ? hpAmount(r) + ' on ' : 'On ') + who +
-        '. Too big for the credit meter: it goes to ' +
+        '. It cannot go on the credit meter: it goes to ' +
         (r.player ? r.player + '’s wallet.' : 'the House, nobody is carded in.'),
         { action: 'clearHandpay', machine: r.key }, 'handpay');
       return;
@@ -3040,6 +3041,14 @@ div { -webkit-box-sizing: border-box; box-sizing: border-box; }
       return;
     }
     amt = hpAmount(hp);
+    if (hp.toCredits === false) {
+      // the machine will not put it on its credit meter: paid by hand
+      askConfirm('PAY HANDPAY TO WALLET?',
+        (amt ? amt + ' handpay. ' : '') +
+        'It cannot go on the credit meter: it goes to the wallet.',
+        { action: 'clearHandpay' }, 'service');
+      return;
+    }
     askConfirm('CLEAR HANDPAY?', amt
       ? (amt + ' handpay. Resets it to credits on this machine.')
       : 'Resets the pending handpay to credits on this machine.',
