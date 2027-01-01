@@ -5646,6 +5646,24 @@ class G2SHost:
             self._sysval_cache = (val, now)
         return val
 
+    def cash_out_uncarded_to_house(self):
+        """The 'cashout_uncarded_house' host option as a bool, OFF unless
+        set (the owner, 2027-01-01: "When someone's not carded in should be
+        optional in the hub settings. Because someone who may not have
+        ticket printers may still not want lockups every cashout").
+
+        It is about a machine SET to send its cash-outs to the host, with
+        nobody carded in (or a card with no wallet). OFF, as it always
+        was: the satellite declines and the machine pays its other way, a
+        ticket, or a lockup the hub's reset clears. ON: the House takes
+        it (_auto_arm_cash_out), so a floor with no printers and no card
+        readers has a CASH OUT button that works."""
+        try:
+            return self.hub_store.host_setting(
+                "cashout_uncarded_house", "off") == "on"
+        except Exception:  # noqa: BLE001 — a db fault reads as off
+            return False
+
     def house_allow_negative(self):
         """The 'house_allow_negative' host option as a bool (collector
         economy, 2026-07-13). ABSENT = on: the bank always covers a friend
@@ -7563,6 +7581,15 @@ class G2SHost:
             tried = self._glass_cash_out_auto = {}
         return tried
 
+    def _cash_out_house_auto(self):
+        """Machines the hub armed for the HOUSE by itself (nobody carded
+        in, the Settings option on), so it can undo exactly those when the
+        option goes off and never a tournament's House pin."""
+        armed = getattr(self, "_glass_cash_out_house", None)
+        if armed is None:
+            armed = self._glass_cash_out_house = set()
+        return armed
+
     def _auto_arm_cash_out(self, egm_id):
         """THE MACHINE DECIDES (the owner, 2027-01-01: "if the machine is
         deciding to cash out to host instead of a printer we should accept
@@ -7572,19 +7599,23 @@ class G2SHost:
         found the TO WALLET switch and turned it on, so a player logged in
         at a machine SET to pay the host got a ticket.
 
-        Now a carded player's wallet takes it without being asked: when
-        someone with a wallet is carded in at a machine that sends its
-        cash-outs to the host, the hub arms the button for that wallet,
-        exactly as the switch does (glass_cash_out_to_wallet, auto=True).
-        The switch still shows it and still turns it off: a player who
-        wants a ticket switches TO WALLET off, and that holds for the
-        session.
+        Who takes it, decided here and armed exactly as the switch arms
+        (glass_cash_out_to_wallet, auto=True):
 
-        Not armed by itself:
-          * nobody carded in, or a card with no wallet: the satellite
-            declines, and the machine pays its other way (a ticket; or it
-            locks up, on a machine set to host only, and the hub's reset
-            clears that — the owner, 2026-12-31);
+          * someone with a wallet is carded in: THEIR wallet. The switch
+            shows ON and still turns it off: a player who wants a ticket
+            switches TO WALLET off, and that holds for the session;
+          * nobody is carded in, or a card with no wallet: the HOUSE, but
+            only with the Settings option on (cash_out_uncarded_to_house).
+            Off, nothing is armed: the satellite declines and the machine
+            pays its other way (a ticket; or it locks up, on a machine set
+            to host only, and the hub's reset clears that — the owner,
+            2026-12-31). Not while a tournament is on: its sweep owns the
+            House pin then;
+          * a carded player whose wallet is gone: NOBODY. Never the House
+            in their place (the owner, 2026-07-12).
+
+        Not armed by itself at all:
           * a machine whose cashout to host is OFF at that moment, which
             is how a machine set to HOST CONTROLLED stands until the host
             switches it: it prints tickets, and sending them to a wallet
@@ -7604,24 +7635,54 @@ class G2SHost:
                 return
             with self.companion_lock:
                 card = dict(self.card_sessions.get(egm_id) or {})
+            target = None
             acct_id = card.get("accountId")
-            if not acct_id or egm_id in self._cash_out_off_by_player():
-                return
-            acct = self.account_store.get(acct_id)
-            if acct is None or acct.get("kind") != "player":
-                return
-            mark = (acct_id, (entry.get("aft") or {}).get("hostCashoutStatus"))
+            if acct_id:
+                acct = self.account_store.get(acct_id)
+                if acct is None or acct.get("kind") != "player":
+                    return                      # never the House in their place
+                if egm_id in self._cash_out_off_by_player():
+                    return                      # they asked for a ticket
+                target = acct_id
+            house = self._cash_out_house_auto()
+            if target is None:
+                if not self.cash_out_uncarded_to_house() or str(
+                        (getattr(self, "tournament", None) or {})
+                        .get("phase") or "idle") != "idle":
+                    # the option is off (or a tournament owns the House
+                    # pin): undo a House arm of OURS that still stands
+                    undo = False
+                    with self._glass_pin_lock:
+                        if egm_id in house:
+                            house.discard(egm_id)
+                            self._cash_out_auto_tried().pop(egm_id, None)
+                            undo = self._glass_cash_out_pin.get(egm_id) \
+                                == "house"
+                    if undo:
+                        self.glass_cash_out_to_wallet(egm_id, None, False,
+                                                      auto=True)
+                        log.info("🏦 [%s] cash-outs with nobody carded in "
+                                 "are no longer taken by the House", egm_id)
+                    return
+                target = "house"
+            mark = (target, (entry.get("aft") or {}).get("hostCashoutStatus"))
             with self._glass_pin_lock:
-                if self._glass_cash_out_pin.get(egm_id) == acct_id \
+                if self._glass_cash_out_pin.get(egm_id) == target \
                         or self._cash_out_auto_tried().get(egm_id) == mark:
                     return
                 self._cash_out_auto_tried()[egm_id] = mark
-            tok = self.glass_sessions.peek_egm(egm_id)[0]
+            tok = self.glass_sessions.peek_egm(egm_id)[0] if card else None
             code, r = self.glass_cash_out_to_wallet(
-                egm_id, acct_id, True, expect_tok=tok, auto=True)
+                egm_id, target, True, expect_tok=tok, auto=True)
+            with self._glass_pin_lock:
+                if target == "house" and code == 200:
+                    house.add(egm_id)
+                else:
+                    house.discard(egm_id)
             log.info("🏦 [%s] this machine sends its cash-outs to the host: "
-                     "armed for %s's wallet by itself (%s)", egm_id,
-                     card.get("name") or acct_id,
+                     "armed for %s by itself (%s)", egm_id,
+                     "the House (nobody is carded in)" if target == "house"
+                     else f"{card.get('name') or target}'s wallet",
                      "ok" if code == 200 else (r or {}).get("error"))
         except Exception as e:  # noqa: BLE001 — a card-in must never fail on it
             log.error("auto-arm of the cash-out failed: %s: %s",
@@ -9189,6 +9250,11 @@ class G2SHost:
                     # pop alone did not disable it) — turn it off too.
                     self.enqueue_set_wat_cash_out(
                         a, enable=False, device_id=self.default_wat_device(a))
+        if hide:
+            # the seat is empty (a card SWITCH passes hide=False and arms
+            # for the next player itself): with the Settings option on, the
+            # House takes this machine's cash-outs again
+            self._auto_arm_cash_out(egm_id)
         if sess is None:
             return None
         with self.assoc_lock:
@@ -27574,6 +27640,10 @@ class G2SRequestHandler(BaseHTTPRequestHandler):
                                                 or {}).get("cashableMillicents", 0)
                                                or 0),
                         "houseAllowNegative": engine.house_allow_negative(),
+                        # a machine set to cash out to host, nobody carded
+                        # in: the House takes it (default off)
+                        "cashOutUncardedToHouse":
+                            engine.cash_out_uncarded_to_house(),
                         # Settings ▸ Updates. LOCAL ONLY on this path — it
                         # reports our own HEAD and whatever a previous
                         # user-initiated check found. Nothing here reaches the
@@ -30427,6 +30497,28 @@ class G2SRequestHandler(BaseHTTPRequestHandler):
                 engine.hub_store.set_host_setting(
                     "house_allow_negative", "on" if han else "off")
                 out["houseAllowNegative"] = han
+            if "cashOutUncardedToHouse" in req:
+                # Where a cash-out goes on a machine set to pay the host
+                # when nobody is carded in: the House (on), or nowhere, so
+                # the machine pays its other way (off, the default). Strict
+                # bool: it decides where money lands.
+                cuh = req.get("cashOutUncardedToHouse")
+                if not isinstance(cuh, bool):
+                    raise ValueError(
+                        "cashOutUncardedToHouse must be a boolean")
+                engine.hub_store.set_host_setting(
+                    "cashout_uncarded_house", "on" if cuh else "off")
+                out["cashOutUncardedToHouse"] = cuh
+                log.info("🏦 cash-outs with nobody carded in: %s",
+                         "the House takes them" if cuh
+                         else "declined (the machine pays its other way)")
+                # now, not at each machine's next report
+                with engine.sas_lock:
+                    _keys = list(engine.sas_machines)
+                for _k in _keys:
+                    for _owner in ([m for m, sk in list(
+                            engine.sas_links.items()) if sk == _k] or [_k]):
+                        engine._auto_arm_cash_out(_owner)
             if "houseBankrollMc" in req:
                 # "My casino starts with $X" (collector economy) — SET the
                 # bank's cashable balance to the given millicents (delta =
@@ -30759,6 +30851,7 @@ class G2SRequestHandler(BaseHTTPRequestHandler):
                                  "machineKey + sasCashoutReady, "
                                  "companionId + g2sEgmId (assign a Companion), "
                                  "sysvalFallback, houseAllowNegative, "
+                                 "cashOutUncardedToHouse, "
                                  "debugTab, "
                                  "houseBankrollMc, gameroomName, "
                                  "tournamentNames and/or the "

@@ -4936,6 +4936,24 @@ async function houseNegToggle(btn){
     "Bank "+(next?"can go negative":"floors at $0"));
   if(ok) tickStatus(); else{delete HOSTOPT.hneg; renderSettings();}
 }
+/* A machine set to cash out to the host, with nobody carded in: does the
+   House take it? Off by default (the machine then prints a ticket, or locks
+   up until it is reset from here). For a floor with no printers. Absent on
+   an older hub = off, and the row is hidden. */
+function houseUncardedFace(){
+  const ho=(S.status||{}).hostOptions||{};
+  const hub=ho.cashOutUncardedToHouse===true;
+  const ov=HOSTOPT.huc;
+  if(ov&&(ov.v===hub||Date.now()-ov.at>15000)) delete HOSTOPT.huc;
+  return HOSTOPT.huc?HOSTOPT.huc.v:hub;
+}
+async function houseUncardedToggle(btn){
+  const next=!houseUncardedFace();
+  HOSTOPT.huc={v:next,at:Date.now()}; renderSettings();
+  const ok=await settingsPost({cashOutUncardedToHouse:next},
+    "Cash-outs with nobody carded in "+(next?"go to the House":"are not taken"));
+  if(ok) tickStatus(); else{delete HOSTOPT.huc; renderSettings();}
+}
 async function bankrollSet(){
   const el=$("st-bankroll"); if(!el) return;
   const dollars=Number(el.value);
@@ -5265,6 +5283,7 @@ function renderSettings(){
     // Feature-detected: an older hub omits houseBankrollMc, block hides.
     const hasHouse=ho.houseBankrollMc!==undefined;
     const allowNeg=houseNegFace();
+    const uncardedHouse=houseUncardedFace();
     const bankMc=Number(ho.houseBankrollMc)||0;
     const bankDollars=hasHouse?String(bankMc/100000):"";
     const houseHtml=!hasHouse?"":`
@@ -5286,6 +5305,15 @@ function renderSettings(){
           <button class="btn slim ${allowNeg?"":"gold"}" onclick="houseNegToggle(this)">
             <span class="bl">${allowNeg?"Turn off":"Turn on"}</span></button>
         </div>
+        ${ho.cashOutUncardedToHouse===undefined?"":`
+        <div class="acct" style="margin-top:11px">
+          <div class="an"><div class="nm">Cash-outs with nobody carded in</div>
+            <div class="kd">${uncardedHouse
+              ?"ON — the House takes them, on machines set to cash out to the host"
+              :"OFF — the machine prints a ticket, or locks up until it is reset here"}</div></div>
+          <button class="btn slim ${uncardedHouse?"":"gold"}" onclick="houseUncardedToggle(this)">
+            <span class="bl">${uncardedHouse?"Turn off":"Turn on"}</span></button>
+        </div>`}
       </div>`;
     /* Ticket header — feature-detected too: hostOptions.ticket absent on an
        older hub hides the whole subsection. Inputs prefill from the hub
